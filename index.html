@@ -2,10 +2,10 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="2027년 1월 15일–18일 3박 4일 오사카 · 교토 · 나라 6인 가족 여행 완전 왕복 동선, 인터랙티브 지도, 실사 검증 맛집 및 실전 안내서" />
-  <title>2027 오사카 · 교토 · 나라 — 3박 4일 가족 여행 가이드</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231C3557'/%3E%3Ccircle cx='32' cy='27' r='10' fill='none' stroke='%23FFFFFF' stroke-width='4.5'/%3E%3Cpath d='M32 38 L32 51' stroke='%23FFFFFF' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="2027년 1월 15일–18일 3박 4일 오사카 · 교토 · 나라 6인 가족 여행 실시간 내비게이션 웹앱" />
+  <title>2027 오사카 · 교토 · 나라 — 가족 여행 내비게이션</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231D4ED8'/%3E%3Ccircle cx='32' cy='27' r='10' fill='none' stroke='%23FFFFFF' stroke-width='4.5'/%3E%3Cpath d='M32 38 L32 51' stroke='%23FFFFFF' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E" />
 
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
@@ -13,333 +13,197 @@
   <link rel="stylesheet" href="./assets/css/styles.css" />
 </head>
 <body>
-  <a class="skip-link" href="#mainContent">본문 바로가기</a>
+  <div class="app-shell" id="appShell" data-tab="nav" data-day="overview" data-mobile-dining="list" data-map-height="mid">
+    <!-- PC 상단 슬림 56px 헤더 -->
+    <header class="app-header" id="appHeader">
+      <button type="button" class="app-brand" id="appBrandBtn" aria-label="전체 요약으로 이동">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-name">2027 오사카 · 교토 · 나라</span>
+        <span class="brand-sub">1.15 금 – 1.18 월 · 6인 가족 내비</span>
+      </button>
 
-  <!-- 1. 상단 고정 네비게이션 (height: 60px) -->
-  <header class="site-header" id="siteHeader">
-    <div class="header-inner">
-      <a href="#overview" class="brand" data-nav="overview">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <span class="brand-text">2027 오사카 · 교토 · 나라</span>
-      </a>
-
-      <nav class="site-nav" aria-label="주요 섹션 이동">
-        <button type="button" class="nav-btn is-active" data-nav="overview">10초 요약</button>
-        <button type="button" class="nav-btn" data-nav="day1">1일차</button>
-        <button type="button" class="nav-btn" data-nav="day2">2일차</button>
-        <button type="button" class="nav-btn" data-nav="day3">3일차</button>
-        <button type="button" class="nav-btn" data-nav="day4">4일차</button>
-        <button type="button" class="nav-btn" data-nav="dining">먹거리</button>
-        <button type="button" class="nav-btn" data-nav="guides">실전 정보</button>
+      <nav class="pc-tabs" id="pcTabs" role="tablist" aria-label="메인 메뉴">
+        <button type="button" class="pc-tab is-active" data-tab="nav" role="tab" aria-selected="true">내비</button>
+        <button type="button" class="pc-tab" data-tab="dining" role="tab" aria-selected="false">맛집·간식</button>
+        <button type="button" class="pc-tab" data-tab="transport" role="tab" aria-selected="false">교통·ICOCA</button>
+        <button type="button" class="pc-tab" data-tab="prep" role="tab" aria-selected="false">숙소·준비</button>
       </nav>
+    </header>
+
+    <!-- 모바일 상단 슬림 컨텍스트 바 (44px) -->
+    <div class="mobile-top-bar" id="mobileTopBar">
+      <!-- 내비 탭: 일차 스위처 -->
+      <div class="mobile-day-strip" id="mobileDayStrip" role="tablist" aria-label="일자 선택">
+        <button type="button" class="mday-btn is-active" data-day="overview" role="tab" aria-selected="true">전체</button>
+        <button type="button" class="mday-btn" data-day="day1" role="tab" aria-selected="false">1일</button>
+        <button type="button" class="mday-btn" data-day="day2" role="tab" aria-selected="false">2일</button>
+        <button type="button" class="mday-btn" data-day="day3" role="tab" aria-selected="false">3일</button>
+        <button type="button" class="mday-btn" data-day="day4" role="tab" aria-selected="false">4일</button>
+      </div>
+
+      <!-- 맛집 탭: 카드 목록 / 지도 보기 전환 -->
+      <div class="mobile-dining-bar" id="mobileDiningBar" hidden>
+        <span class="mobile-bar-title">맛집 · 간식 <em id="mobileDiningCount"></em></span>
+        <div class="segmented-group segmented-compact" role="group" aria-label="맛집 보기 방식">
+          <button type="button" class="seg-btn is-active" data-mobile-dining="list">카드 목록</button>
+          <button type="button" class="seg-btn" data-mobile-dining="map">지도 보기</button>
+        </div>
+      </div>
+
+      <!-- 가이드 탭 타이틀 -->
+      <div class="mobile-guide-bar" id="mobileGuideBar" hidden>
+        <span class="mobile-bar-title" id="mobileGuideTitle">교통 · ICOCA 안내</span>
+      </div>
     </div>
-  </header>
 
-  <main id="mainContent">
-    <!-- 2. 히어로 & 10초 핵심 정리 섹션 (White Band) -->
-    <section id="overview" class="section band-white overview-section" aria-labelledby="heroTitle">
-      <div class="container">
-        <div class="hero-head">
-          <p class="eyebrow" id="heroDates">2027.01.15 (금) – 01.18 (월) · 3박 4일 가족 여행</p>
-          <h1 class="hero-title" id="heroTitle">오사카 · 교토 · 나라</h1>
-          <p class="hero-subtitle" id="heroSubtitle">혼마치 3박 연박 거점으로 공항 도착부터 귀국 출국까지, 전철과 도보만으로 연결하는 6인 가족 완전 왕복 여행 가이드입니다.</p>
-        </div>
+    <!-- 메인 워크스페이스 (남은 뷰포트 100% 고정) -->
+    <main class="app-workspace" id="appWorkspace">
+      <!-- 탭 1(내비) & 탭 2(맛집·간식): 단일 상시 라이브 지도 + 독립 스크롤 패널 -->
+      <div class="map-app-layout" id="mapAppLayout">
+        <!-- 라이브 지도 영역 (PC 우측 전체 / 모바일 상단 고정 42dvh) -->
+        <section class="map-stage" id="mapStage" aria-label="실시간 내비게이션 지도">
+          <div id="liveMap" class="map-canvas"></div>
 
-        <!-- 오사카 · 교토 · 나라 대표 사진 3장 -->
-        <div class="hero-gallery" id="heroGallery" aria-label="오사카, 교토, 나라 대표 사진"></div>
-
-        <!-- 최상단 10초 핵심 정리 -->
-        <div class="quick-summary" id="quickSummary" aria-labelledby="quickSummaryTitle">
-          <div class="quick-summary-head">
-            <div>
-              <span class="section-kicker">10-SECOND BRIEFING</span>
-              <h2 class="section-title" id="quickSummaryTitle">10초 핵심 정리</h2>
+          <!-- 지도 위 플로팅 다크 내비게이션 HUD -->
+          <div class="nav-hud" id="navHud" hidden aria-live="polite">
+            <span class="nav-hud-dot" id="navHudDot" aria-hidden="true"></span>
+            <div class="nav-hud-body">
+              <strong class="nav-hud-title" id="navHudTitle">1/7 간사이공항</strong>
+              <span class="nav-hud-sub" id="navHudSub">공항 도착 · 어린이 ICOCA 발급</span>
             </div>
-            <p class="block-hint">일차를 누르면 해당 날짜의 확대 지도와 시간순 상세 동선으로 바로 이동합니다.</p>
           </div>
 
-          <div class="quick-summary-layout">
-            <!-- 좌측: 4일 완전 왕복 한눈에 타임라인 -->
-            <div class="quick-timeline" id="quickTimeline"></div>
+          <!-- 지도 우상단 스마트 구역 프리셋 칩 -->
+          <div class="map-preset-overlay" id="mapPresetOverlay" hidden role="group" aria-label="지도 구역 프리셋"></div>
 
-            <!-- 우측: 꼭 챙길 3가지 필수 규칙 -->
-            <div class="quick-rules" id="quickRules"></div>
-          </div>
-        </div>
-
-        <!-- 핵심 4대 지표 + 인천/부산 항공 합류 -->
-        <div class="kpi-strip" id="heroKpis" aria-label="핵심 여행 지표">
-          <div class="kpi-item">
-            <span class="kpi-label">여행 일정</span>
-            <strong class="kpi-value">3박 4일</strong>
-            <span class="kpi-sub">2027.01.15 (금) – 01.18 (월)</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">가족 구성</span>
-            <strong class="kpi-value">성인 4 + 만 11 · 9세</strong>
-            <span class="kpi-sub">초등 어린이 반값 · 어린이 ICOCA 2장</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">숙소 거점</span>
-            <strong class="kpi-value">혼마치 3박 연박</strong>
-            <span class="kpi-sub">오사카 뷰 호텔 혼마치</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">공항 · 시내 이동</span>
-            <strong class="kpi-value">공항급행 6인 5,820엔</strong>
-            <span class="kpi-sub">전 구간 전철 · 도보 왕복 직결</span>
-          </div>
-        </div>
-
-        <div class="flights-strip" id="flightsStrip" aria-label="인천 및 부산 항공 합류 안내"></div>
-      </div>
-    </section>
-
-    <!-- 2-B. 간사이 4일 전체 동선 지도 밴드 (Soft Neutral Band) -->
-    <section id="overviewMapSection" class="section band-soft" aria-labelledby="overviewMapHeading">
-      <div class="container">
-        <div class="overview-map-bar">
-          <div class="overview-map-heading">
-            <span class="section-kicker">KANSAI ROUTE MAP</span>
-            <h2 class="section-title" id="overviewMapHeading">간사이 4일 전체 왕복 지도</h2>
-            <p class="map-bar-sub">실선 전철 · 점선 도보. 페이지 스크롤을 방해하지 않도록 마우스 휠 확대는 꺼두었습니다(버튼·두 손가락으로 확대).</p>
-          </div>
-          <div class="overview-map-controls">
-            <div class="pill-group" id="overviewFilterGroup" role="group" aria-label="전체 지도 일차 필터">
-              <button type="button" class="pill-btn is-active" data-overview-day="all">전체</button>
-              <button type="button" class="pill-btn" data-overview-day="day1">1일차</button>
-              <button type="button" class="pill-btn" data-overview-day="day2">2일차</button>
-              <button type="button" class="pill-btn" data-overview-day="day3">3일차</button>
-              <button type="button" class="pill-btn" data-overview-day="day4">4일차</button>
-            </div>
-            <div class="segmented-group" id="overviewStyleGroup" role="group" aria-label="전체 지도 스타일 전환">
-              <button type="button" class="seg-btn is-active" data-overview-style="vector">벡터 지도</button>
-              <button type="button" class="seg-btn" data-overview-style="satellite">위성 지도</button>
-            </div>
-            <button type="button" class="pill-btn pill-btn-ghost" id="overviewFitBtn">전체 보기</button>
-          </div>
-        </div>
-
-        <div class="overview-map-shell">
-          <div class="overview-map-stage">
-            <div id="overviewMap" class="map-canvas overview-map-canvas" aria-label="간사이 전체 동선 지도"></div>
-          </div>
-          <div class="overview-map-legend" id="overviewLegend">
-            <span class="legend-item"><i class="legend-dot" style="background:#1C3557"></i>1일차 오사카</span>
-            <span class="legend-item"><i class="legend-dot" style="background:#1E5649"></i>2일차 교토 · 우메다</span>
-            <span class="legend-item"><i class="legend-dot" style="background:#881337"></i>3일차 나라 · 하루카스</span>
-            <span class="legend-item"><i class="legend-dot" style="background:#4B5563"></i>4일차 오전 · 귀국</span>
-            <span class="legend-sep" aria-hidden="true"></span>
-            <span class="legend-item"><i class="legend-line solid"></i>전철 노선</span>
-            <span class="legend-item"><i class="legend-line dashed"></i>도보 구간</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. 일자별 스플릿 동선 익스플로러 (White Band) -->
-    <section id="itinerary" class="section band-white itinerary-section" aria-labelledby="itineraryHeading">
-      <div class="container">
-        <div class="itinerary-top">
-          <div>
-            <span class="section-kicker">DAY-BY-DAY EXPLORER</span>
-            <h2 class="section-title" id="itineraryHeading">일자별 지도 · 시간순 왕복 동선</h2>
-          </div>
-
-          <!-- 일자 선택 탭 -->
-          <div class="day-tabs" id="dayTabs" role="tablist" aria-label="일자 선택">
-            <button type="button" class="day-tab is-active" role="tab" aria-selected="true" data-day-tab="day1">1일차 (금) 오사카</button>
-            <button type="button" class="day-tab" role="tab" aria-selected="false" data-day-tab="day2">2일차 (토) 교토 · 우메다</button>
-            <button type="button" class="day-tab" role="tab" aria-selected="false" data-day-tab="day3">3일차 (일) 나라 · 하루카스</button>
-            <button type="button" class="day-tab" role="tab" aria-selected="false" data-day-tab="day4">4일차 (월) 귀국</button>
-          </div>
-        </div>
-
-        <!-- 2컬럼 스플릿 레이아웃 -->
-        <div class="split-layout">
-          <!-- 좌측(PC 47% Sticky) / 상단(모바일 44vh) 지도 패널 -->
-          <aside class="map-pane" id="dayMapPane" aria-label="일자별 인터랙티브 지도">
-            <div class="mobile-map-bar">
-              <span class="mobile-map-title" id="mobileMapTitle">1일차 동선 지도</span>
-              <button type="button" class="mobile-map-toggle" id="mobileMapToggle" aria-expanded="true" aria-controls="dayMapBody">
-                지도 접기
-              </button>
+          <!-- 지도 하단 플로팅 도구 모음 -->
+          <div class="map-controls-overlay" id="mapControlsOverlay">
+            <div class="map-ctrl-cluster" role="toolbar" aria-label="지도 표시 설정">
+              <button type="button" class="map-pill-btn" id="mapStyleBtn" aria-pressed="false">위성</button>
+              <button type="button" class="map-pill-btn" id="mapMealsBtn" aria-pressed="false">식당핀</button>
+              <button type="button" class="map-pill-btn" id="mapSnacksBtn" aria-pressed="false">간식핀</button>
+              <button type="button" class="map-pill-btn" id="mapFitBtn">전체</button>
             </div>
 
-            <div class="day-map-body" id="dayMapBody">
-              <!-- 지도 상단 2줄 정돈 툴바 -->
-              <div class="map-toolbar" role="toolbar" aria-label="지도 구역 및 표시 도구">
-                <!-- 1줄: 스마트 구역 프리셋 버튼 -->
-                <div class="map-toolbar-row map-toolbar-presets">
-                  <span class="toolbar-label">구역 보기</span>
-                  <div class="preset-group" id="dayPresetGroup" role="group" aria-label="스마트 구역 프리셋"></div>
-                </div>
+            <!-- 모바일 전용 지도 높이 조절 (62% / 42% / 24%) -->
+            <div class="map-height-switcher" id="mapHeightSwitcher" role="group" aria-label="지도 높이 조절">
+              <button type="button" class="height-btn" data-height="tall" aria-label="지도 크게 62%">62%</button>
+              <button type="button" class="height-btn is-active" data-height="mid" aria-label="반반 42%">42%</button>
+              <button type="button" class="height-btn" data-height="compact" aria-label="일정 크게 24%">24%</button>
+            </div>
+          </div>
+        </section>
 
-                <!-- 2줄: 지도 스타일 · 핀 레이어 · 자동 추적 · 투어 -->
-                <div class="map-toolbar-row map-toolbar-actions">
-                  <div class="segmented-group segmented-compact" id="dayStyleGroup">
-                    <button type="button" class="seg-btn is-active" data-day-style="vector">벡터</button>
-                    <button type="button" class="seg-btn" data-day-style="satellite">위성</button>
-                  </div>
+        <!-- 내비게이션 패널 (PC 좌측 440px / 모바일 하단 독립 스크롤 시트) -->
+        <aside class="nav-sheet" id="navSheet" aria-label="일정 및 맛집 패널">
+          <!-- 패널 A: 내비 탭 -->
+          <div class="panel-view" id="navPanelView">
+            <!-- PC 전용 일차 스위처 -->
+            <div class="pc-day-bar" id="pcDayBar" role="tablist" aria-label="일자 선택">
+              <button type="button" class="pc-day-btn is-active" data-day="overview" role="tab" aria-selected="true">전체</button>
+              <button type="button" class="pc-day-btn" data-day="day1" role="tab" aria-selected="false">1일차</button>
+              <button type="button" class="pc-day-btn" data-day="day2" role="tab" aria-selected="false">2일차</button>
+              <button type="button" class="pc-day-btn" data-day="day3" role="tab" aria-selected="false">3일차</button>
+              <button type="button" class="pc-day-btn" data-day="day4" role="tab" aria-selected="false">4일차</button>
+            </div>
 
-                  <button type="button" class="tool-btn" id="toggleMealsBtn" aria-pressed="false">
-                    <span class="tool-dot meal" aria-hidden="true"></span>식당 핀
-                  </button>
-                  <button type="button" class="tool-btn" id="toggleSnacksBtn" aria-pressed="false">
-                    <span class="tool-dot snack" aria-hidden="true"></span>간식 핀
-                  </button>
-                  <button type="button" class="tool-btn is-track-on" id="autoTrackToggleBtn" aria-pressed="true" title="일정을 스크롤하면 지도가 자동으로 따라옵니다">
-                    자동 추적 ON
-                  </button>
-                  <button type="button" class="tool-btn tool-btn-primary" id="tourToggleBtn" aria-pressed="false">
-                    동선 따라가기 ▶
-                  </button>
-                </div>
+            <!-- 고정 턴바이턴 내비 바 (1–4일차 선택 시 상시 고정) -->
+            <div class="turn-bar-wrap" id="turnBarWrap" hidden>
+              <div class="turn-bar">
+                <button type="button" class="turn-btn" id="prevStopBtn" aria-label="이전 스톱">◀ 이전</button>
+                <div class="turn-counter" id="turnCounter" aria-live="polite">1 / 7</div>
+                <button type="button" class="turn-btn turn-btn-next" id="nextStopBtn" aria-label="다음 스톱">다음 ▶</button>
+                <button type="button" class="turn-btn turn-btn-tour" id="tourBtn" aria-pressed="false">▶ 주행</button>
               </div>
-
-              <div class="day-map-stage" id="dayMapStage">
-                <div id="dayMap" class="map-canvas day-map-canvas" aria-label="선택 일자 상세 지도"></div>
-
-                <!-- 동선 투어 진행 표시 바 -->
-                <div class="tour-status-pill" id="tourStatusPill" hidden aria-live="polite">
-                  <span class="tour-dot" aria-hidden="true"></span>
-                  <span id="tourStatusText">동선 안내 중</span>
+              <div class="turn-sub-bar">
+                <div class="stop-chips" id="stopChips" role="tablist" aria-label="스톱 번호 이동"></div>
+                <div class="view-mode-switch" role="group" aria-label="보기 모드 전환">
+                  <button type="button" class="vm-btn is-active" data-view-mode="detail">상세</button>
+                  <button type="button" class="vm-btn" data-view-mode="timeline">목록</button>
                 </div>
               </div>
             </div>
-          </aside>
 
-          <!-- 우측(PC 53%) 여유로운 스크롤 스토리 -->
-          <div class="story-pane" id="dayStoryPane">
-            <div id="dayHeaderSlot"></div>
-            <div id="dayAlertsSlot"></div>
-            <div id="dayStopsList" class="stops-stream"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. 통합 먹거리 · 초밥 · 간식 탐색기 (Soft Neutral Band) -->
-    <section id="dining" class="section band-soft dining-section" aria-labelledby="diningHeading">
-      <div class="container">
-        <div class="dining-head">
-          <div>
-            <span class="section-kicker">VERIFIED DINING &amp; SNACKS</span>
-            <h2 class="section-title" id="diningHeading">통합 먹거리 · 초밥 · 간식 탐색기</h2>
-            <p class="section-lead">고유 실제 매장 사진이 확보된 대표 맛집은 사진 카드로, 추가 검증 매장은 중복 사진 없이 빠른 리스트와 구글 지도 바로가기로 정리했습니다.</p>
-          </div>
-          <div class="dining-counter" id="diningCounter" aria-live="polite">표시 중 0곳</div>
-        </div>
-
-        <div class="dining-filters" aria-label="먹거리 필터">
-          <div class="filter-row">
-            <span class="filter-label">도시</span>
-            <div class="pill-group" id="cityFilterGroup" role="group" aria-label="도시 필터">
-              <button type="button" class="pill-btn is-active" data-city="전체">전체</button>
-              <button type="button" class="pill-btn" data-city="오사카">오사카</button>
-              <button type="button" class="pill-btn" data-city="교토">교토</button>
-              <button type="button" class="pill-btn" data-city="나라">나라</button>
-            </div>
+            <!-- 독립 스크롤 스토리 본문 -->
+            <div class="sheet-scroll" id="navSheetScroll"></div>
           </div>
 
-          <div class="filter-row">
-            <span class="filter-label">분류</span>
-            <div class="pill-group" id="categoryFilterGroup" role="group" aria-label="카테고리 필터">
-              <button type="button" class="pill-btn is-active" data-category="전체">전체</button>
-              <button type="button" class="pill-btn" data-category="초밥">초밥</button>
-              <button type="button" class="pill-btn" data-category="면·덮밥">면·덮밥</button>
-              <button type="button" class="pill-btn" data-category="돈카츠·함박·정식">돈카츠·함박·정식</button>
-              <button type="button" class="pill-btn" data-category="철판·고기">철판·고기</button>
-              <button type="button" class="pill-btn" data-category="간식·디저트">간식·디저트</button>
-            </div>
-          </div>
+          <!-- 패널 B: 맛집·간식 탭 -->
+          <div class="panel-view" id="diningPanelView" hidden>
+            <div class="dining-filter-bar" id="diningFilterBar">
+              <div class="dfilter-row">
+                <div class="dfilter-pills" id="cityFilterGroup" role="group" aria-label="도시 필터">
+                  <button type="button" class="fpill is-active" data-city="전체">전체</button>
+                  <button type="button" class="fpill" data-city="오사카">오사카</button>
+                  <button type="button" class="fpill" data-city="교토">교토</button>
+                  <button type="button" class="fpill" data-city="나라">나라</button>
+                </div>
+                <span class="dining-count-badge" id="diningCountBadge">0곳</span>
+              </div>
 
-          <div class="filter-row filter-row-utils">
-            <label class="toggle-check" for="excludeCashOnly">
-              <input type="checkbox" id="excludeCashOnly" />
-              <span class="toggle-box" aria-hidden="true"></span>
-              <span>현금전용 제외</span>
-            </label>
+              <div class="dfilter-row dfilter-cats" id="categoryFilterGroup" role="group" aria-label="카테고리 필터">
+                <button type="button" class="fpill is-active" data-category="전체">전체</button>
+                <button type="button" class="fpill" data-category="초밥">초밥</button>
+                <button type="button" class="fpill" data-category="면·덮밥">면·덮밥</button>
+                <button type="button" class="fpill" data-category="돈카츠·함박·정식">돈카츠·정식</button>
+                <button type="button" class="fpill" data-category="철판·고기">철판·고기</button>
+                <button type="button" class="fpill" data-category="간식·디저트">간식·디저트</button>
+              </div>
 
-            <div class="search-wrap">
-              <label class="sr-only" for="diningSearch">매장명, 메뉴, 구역 검색</label>
-              <input
-                type="search"
-                id="diningSearch"
-                class="search-input"
-                placeholder="매장명 · 메뉴 · 구역 검색"
-                autocomplete="off"
-              />
+              <div class="dfilter-row dfilter-utils">
+                <div class="dsearch-wrap">
+                  <label class="sr-only" for="diningSearch">매장명, 메뉴, 구역 검색</label>
+                  <input type="search" id="diningSearch" class="dsearch-input" placeholder="매장명 · 메뉴 · 구역 검색" autocomplete="off" />
+                </div>
+                <label class="cash-toggle" for="excludeCashOnly">
+                  <input type="checkbox" id="excludeCashOnly" />
+                  <span>현금전용 제외</span>
+                </label>
+              </div>
             </div>
 
-            <button type="button" class="pill-btn pill-btn-ghost" id="resetDiningFilters" hidden>필터 초기화</button>
+            <!-- 모바일 지도 보기 시 하단 선택 식당 카드 -->
+            <div class="mobile-selected-food" id="mobileSelectedFood" hidden></div>
+
+            <!-- 독립 스크롤 식당 목록 -->
+            <div class="sheet-scroll" id="diningSheetScroll"></div>
           </div>
-        </div>
-
-        <!-- 대표 실사 맛집 (고유 실사 보유 매장) -->
-        <div id="diningFeaturedSection" class="dining-subsection">
-          <div class="subsection-head">
-            <h3 class="subsection-title">대표 실사 맛집</h3>
-            <span class="subsection-count" id="diningFeaturedCount"></span>
-          </div>
-          <div class="dining-grid" id="diningGrid"></div>
-        </div>
-
-        <!-- 추가 검증 매장 리스트 (중복 사진 없음, 초고속 스캔 리스트) -->
-        <div id="diningListSection" class="dining-subsection">
-          <div class="subsection-head">
-            <h3 class="subsection-title">추가 검증 매장 리스트</h3>
-            <span class="subsection-count" id="diningListCount"></span>
-          </div>
-          <div class="dining-list" id="diningList"></div>
-        </div>
-
-        <!-- 빈 검색 결과 -->
-        <div id="diningEmptyState" class="empty-state" hidden>
-          <strong>조건에 맞는 식당이나 간식이 없습니다.</strong>
-          <p>도시나 분류 필터를 넓히거나 검색어를 지워 보세요.</p>
-        </div>
+        </aside>
       </div>
-    </section>
 
-    <!-- 5. 실전 여행 정보 허브 (White Band) -->
-    <section id="guides" class="section band-white guides-section" aria-labelledby="guidesHeading">
-      <div class="container">
-        <div class="guides-head">
-          <div>
-            <span class="section-kicker">ESSENTIAL FIELD GUIDE</span>
-            <h2 class="section-title" id="guidesHeading">실전 여행 정보 허브</h2>
-            <p class="section-lead">공항 어린이 ICOCA 발급부터 혼마치 숙소 이용, QR · 현금전용 매트릭스, 2026.11 사후면세, 총영사관 비상연락처까지 필요한 정보만 깔끔하게 모았습니다.</p>
-          </div>
-        </div>
+      <!-- 탭 3: 교통·ICOCA 독립 스크롤 워크스페이스 -->
+      <section class="guide-workspace" id="transportWorkspace" hidden aria-label="교통 및 ICOCA 안내">
+        <div class="guide-container" id="transportContent"></div>
+      </section>
 
-        <div class="guide-tabs" id="guideTabs" role="tablist" aria-label="실전 정보 분류">
-          <button type="button" class="guide-tab is-active" role="tab" aria-selected="true" data-guide-tab="icoca">공항 ICOCA · 어린이 2장</button>
-          <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="hotel">숙소 · 혼마치 호텔</button>
-          <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="payment">결제 · QR · 현금전용</button>
-          <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="tax">사후면세 · 입국 검역</button>
-          <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="emergency">비상연락처 · 총영사관</button>
-        </div>
+      <!-- 탭 4: 숙소·준비 독립 스크롤 워크스페이스 -->
+      <section class="guide-workspace" id="prepWorkspace" hidden aria-label="숙소 및 여행 준비 안내">
+        <div class="guide-container" id="prepContent"></div>
+      </section>
+    </main>
 
-        <div class="guide-panel-container" id="guidePanelContainer"></div>
-      </div>
-    </section>
-  </main>
+    <!-- 모바일 하단 고정 56px 앱 탭바 -->
+    <nav class="mobile-tab-bar" id="mobileTabBar" aria-label="하단 메인 탭">
+      <button type="button" class="mtab-btn is-active" data-tab="nav">
+        <svg class="mtab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+        <span>내비</span>
+      </button>
+      <button type="button" class="mtab-btn" data-tab="dining">
+        <svg class="mtab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>
+        <span>맛집·간식</span>
+      </button>
+      <button type="button" class="mtab-btn" data-tab="transport">
+        <svg class="mtab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="16" rx="2"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m18 22-2-3"/><circle cx="8" cy="15" r="1"/><circle cx="16" cy="15" r="1"/></svg>
+        <span>교통·ICOCA</span>
+      </button>
+      <button type="button" class="mtab-btn" data-tab="prep">
+        <svg class="mtab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 20V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/><path d="M2 20h20"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/></svg>
+        <span>숙소·준비</span>
+      </button>
+    </nav>
+  </div>
 
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <strong>2027 오사카 · 교토 · 나라 가족 여행 가이드</strong>
-        <p>2027.01.15 (금) – 01.18 (월) · 성인 4명 + 만 11세 · 만 9세 어린이 2명 기준</p>
-      </div>
-      <div class="footer-meta">
-        <span>지도 데이터: OpenFreeMap · Esri World Imagery · MapLibre GL JS</span>
-        <button type="button" class="back-top-btn" id="backToTopBtn">맨 위로 ↑</button>
-      </div>
-    </div>
-  </footer>
-
-  <!-- 6. 이미지 라이트박스 모달 -->
+  <!-- 이미지 라이트박스 모달 -->
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxCaption" hidden>
     <div class="lightbox-backdrop" data-lightbox-close="true"></div>
     <div class="lightbox-dialog">

@@ -1,28 +1,29 @@
 /**
- * TripMapEngine — MapLibre GL JS v4.7.1 high-DPI vector & satellite map engine
- * for the 2027 Osaka · Kyoto · Nara family travel web guide.
+ * TripMapEngine v3 — MapLibre GL JS v4.7.1 persistent navigation map engine
+ * for the 2027 Osaka · Kyoto · Nara 100dvh family travel navigation web app.
  *
  * Styles (0 API keys):
  *   - 'vector'    : OpenFreeMap Bright (Retina crisp vector tiles)
  *   - 'satellite' : Esri World Imagery + Esri World Boundaries & Places
  *
+ * v3 Rail Palette (no orange):
+ *   - day1: #1D4ED8 | day2: #0F766E | day3: #BE123C | day4: #334155
+ *
  * Public API:
  *   new window.TripMapEngine(containerEl, callbacks)
- *   - setStyleMode('vector' | 'satellite')
- *   - getStyleMode()
- *   - renderOverview(overviewData, dayFilter = 'all')
+ *   - callbacks: { onStopClick(stopId, dayId), onFoodClick(foodId), onTourStep(stop, idx, total), onTourEnd(), onModeChange(mode) }
+ *   - setStyleMode('vector' | 'satellite') / getStyleMode()
+ *   - renderOverview(overviewData, daysArrayOrFilter)
  *   - renderDay(dayObj, allFoods, layerState = { showMeals: false, showSnacks: false })
- *   - applyPreset(presetId, options)
- *   - getActivePresetId()
+ *   - focusStep(stopId, opts = { fitLeg: true, animateBeacon: true, openPopup: false })
+ *   - renderDiningMap(allFoods, filteredFoods)
+ *   - applyPreset(presetId, options) / getActivePresetId()
  *   - setFoodLayers({ showMeals, showSnacks })
- *   - focusStop(stopId, opts = { openPopup: true, zoom: 14.8 })
+ *   - focusStop(stopId, opts)
  *   - focusFood(foodId)
  *   - fitCurrent()
- *   - startTour()
- *   - stopTour()
- *   - isTourRunning()
- *   - resize()
- *   - destroy()
+ *   - startTour() / stopTour() / isTourRunning()
+ *   - resize() / destroy()
  */
 (function (global) {
   'use strict';
@@ -33,25 +34,31 @@
   var ESRI_LABELS_TILES =
     'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
 
+  var DAY_PALETTE = {
+    day1: '#1D4ED8',
+    day2: '#0F766E',
+    day3: '#BE123C',
+    day4: '#334155'
+  };
+
   var DEFAULT_CENTER = [135.5023, 34.6851]; // Osaka Hommachi
   var DEFAULT_ZOOM = 10.6;
-  var DAY_FIT_PADDING = { top: 60, bottom: 50, left: 50, right: 50 };
-  var OVERVIEW_FIT_PADDING = { top: 56, bottom: 52, left: 52, right: 52 };
-  var TOUR_INTERVAL_MS = 2600;
+  var DAY_FIT_PADDING = { top: 76, bottom: 36, left: 36, right: 36 };
+  var LEG_FIT_PADDING = { top: 82, bottom: 32, left: 36, right: 36 };
+  var OVERVIEW_FIT_PADDING = { top: 64, bottom: 44, left: 40, right: 40 };
+  var DINING_FIT_PADDING = { top: 72, bottom: 36, left: 36, right: 36 };
+
+  var TOUR_INTERVAL_MS = 3200;
+  var BEACON_DURATION_MS = 1100;
+  var BEACON_HOLD_MS = 260;
   var ZOOM_LABEL_THRESHOLD = 12.2;
   var PRESET_FIT_DURATION = 650;
-  var SCROLL_SYNC_DURATION = 550;
+  var LEG_FIT_DURATION = 650;
+  var EASE_FOCUS_DURATION = 580;
 
   var TRACK_SOURCE_ID = 'tmap-tracks-source';
-  var TRACK_LAYER_IDS = [
-    'tmap-tracks-dimmed-casing',
-    'tmap-tracks-dimmed-rail',
-    'tmap-tracks-dimmed-walk',
-    'tmap-tracks-rail-casing',
-    'tmap-tracks-rail',
-    'tmap-tracks-walk-casing',
-    'tmap-tracks-walk'
-  ];
+  var ACTIVE_LEG_SOURCE_ID = 'tmap-active-leg-source';
+  var BEACON_SOURCE_ID = 'tmap-beacon-source';
 
   function createSatelliteStyle() {
     return {
@@ -171,6 +178,14 @@
     return str;
   }
 
+  function getDayColor(dayVal, fallbackColor) {
+    var key = normalizeDayKey(dayVal);
+    if (DAY_PALETTE[key]) {
+      return DAY_PALETTE[key];
+    }
+    return fallbackColor || DAY_PALETTE.day1;
+  }
+
   function matchesDayFilter(itemDay, dayFilter) {
     if (!dayFilter || dayFilter === 'all') {
       return true;
@@ -183,8 +198,320 @@
       }
       return false;
     }
-    var normalized = normalizeDayKey(itemDay);
-    return normalized === dayFilter;
+    return normalizeDayKey(itemDay) === dayFilter;
+  }
+
+  function distMeters(a, b) {
+    if (!a || !b) {
+      return Infinity;
+    }
+    var meanLatRad = ((a[1] + b[1]) * 0.5 * Math.PI) / 180;
+    var dy = (b[1] - a[1]) * 111320;
+    var dx = (b[0] - a[0]) * 111320 * Math.cos(meanLatRad);
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function closestVertexIndex(coords, target) {
+    var bestIdx = 0;
+    var bestDist = Infinity;
+    for (var i = 0; i < coords.length; i++) {
+      var d = distMeters(coords[i], target);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return { index: bestIdx, dist: bestDist };
+  }
+
+  function slicePolyline(coords, fromIdx, toIdx) {
+    var out = [];
+    if (fromIdx <= toIdx) {
+      for (var i = fromIdx; i <= toIdx; i++) {
+        out.push(coords[i]);
+      }
+    } else {
+      for (var j = fromIdx; j >= toIdx; j--) {
+        out.push(coords[j]);
+      }
+    }
+    return out;
+  }
+
+  function polylineLengthMeters(coords) {
+    var sum = 0;
+    for (var i = 1; i < coords.length; i++) {
+      sum += distMeters(coords[i - 1], coords[i]);
+    }
+    return sum;
+  }
+
+  function buildSmoothArcCoords(startPt, endPt) {
+    var steps = 24;
+    var dx = endPt[0] - startPt[0];
+    var dy = endPt[1] - startPt[1];
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 1e-7) {
+      return [startPt, endPt];
+    }
+    // Gentle perpendicular curve (6% bow) for visual clarity when no rail track exists
+    var midLng = (startPt[0] + endPt[0]) * 0.5 - dy * 0.06;
+    var midLat = (startPt[1] + endPt[1]) * 0.5 + dx * 0.06;
+    var pts = [];
+    for (var i = 0; i <= steps; i++) {
+      var t = i / steps;
+      var inv = 1 - t;
+      pts.push([
+        inv * inv * startPt[0] + 2 * inv * t * midLng + t * t * endPt[0],
+        inv * inv * startPt[1] + 2 * inv * t * midLat + t * t * endPt[1]
+      ]);
+    }
+    return pts;
+  }
+
+  function extractActiveLegCoords(startPt, endPt, dayTracks, preferredMode) {
+    var validTracks = [];
+    if (Array.isArray(dayTracks)) {
+      for (var i = 0; i < dayTracks.length; i++) {
+        var coords = sanitizeLineCoords(dayTracks[i] && dayTracks[i].coords);
+        if (coords.length >= 2) {
+          validTracks.push({
+            mode: dayTracks[i].mode === 'walk' ? 'walk' : 'rail',
+            coords: coords
+          });
+        }
+      }
+    }
+
+    if (validTracks.length === 0) {
+      return buildSmoothArcCoords(startPt, endPt);
+    }
+
+    // 1. Check direct single-track match first (handles loops like Nara walk & single lines cleanly)
+    var bestSingle = null;
+    var bestSingleScore = Infinity;
+    for (var t = 0; t < validTracks.length; t++) {
+      var tr = validTracks[t];
+      var nearStart = closestVertexIndex(tr.coords, startPt);
+      var nearEnd = closestVertexIndex(tr.coords, endPt);
+      if (nearStart.dist <= 1200 && nearEnd.dist <= 1200 && nearStart.index !== nearEnd.index) {
+        var modePenalty = preferredMode && tr.mode !== preferredMode ? 500 : 0;
+        var score = nearStart.dist + nearEnd.dist + modePenalty;
+        if (score < bestSingleScore) {
+          bestSingleScore = score;
+          bestSingle = slicePolyline(tr.coords, nearStart.index, nearEnd.index);
+        }
+      }
+    }
+    if (bestSingle && bestSingle.length >= 2) {
+      var stitchedSingle = bestSingle.slice();
+      if (distMeters(startPt, stitchedSingle[0]) > 35) {
+        stitchedSingle.unshift(startPt);
+      }
+      if (distMeters(endPt, stitchedSingle[stitchedSingle.length - 1]) > 35) {
+        stitchedSingle.push(endPt);
+      }
+      return stitchedSingle;
+    }
+
+    // 2. Multi-track transfer graph (Dijkstra over anchor vertices of the day's tracks)
+    // Supports 2-3 track chains such as Nankai + Midosuji, Midosuji + JR Kyoto + JR Nara, Kintetsu + JR Loop
+    var anchorIndicesPerTrack = [];
+    for (var a = 0; a < validTracks.length; a++) {
+      var set = {};
+      var trA = validTracks[a].coords;
+      set[0] = true;
+      set[trA.length - 1] = true;
+      set[closestVertexIndex(trA, startPt).index] = true;
+      set[closestVertexIndex(trA, endPt).index] = true;
+      // Add closest junction vertices to every other track's endpoints
+      for (var b = 0; b < validTracks.length; b++) {
+        if (a === b) {
+          continue;
+        }
+        var trB = validTracks[b].coords;
+        var jStart = closestVertexIndex(trA, trB[0]);
+        if (jStart.dist <= 2200) {
+          set[jStart.index] = true;
+        }
+        var jEnd = closestVertexIndex(trA, trB[trB.length - 1]);
+        if (jEnd.dist <= 2200) {
+          set[jEnd.index] = true;
+        }
+      }
+      var sorted = Object.keys(set)
+        .map(Number)
+        .sort(function (x, y) {
+          return x - y;
+        });
+      anchorIndicesPerTrack.push(sorted);
+    }
+
+    // Build graph nodes: 0 = START, 1 = END, 2..N = track anchor vertices
+    var nodes = [
+      { type: 'start', pt: startPt },
+      { type: 'end', pt: endPt }
+    ];
+    var adj = [[], []];
+    var trackNodeIds = [];
+
+    for (var ti = 0; ti < validTracks.length; ti++) {
+      var anchors = anchorIndicesPerTrack[ti];
+      var ids = [];
+      for (var ai = 0; ai < anchors.length; ai++) {
+        var vIdx = anchors[ai];
+        var nodeId = nodes.length;
+        nodes.push({
+          type: 'track',
+          trackIdx: ti,
+          vertexIdx: vIdx,
+          pt: validTracks[ti].coords[vIdx]
+        });
+        adj.push([]);
+        ids.push(nodeId);
+      }
+      trackNodeIds.push(ids);
+
+      // Connect consecutive anchors along the same track (bidirectional)
+      for (var k = 1; k < ids.length; k++) {
+        var uId = ids[k - 1];
+        var vId = ids[k];
+        var segCoords = slicePolyline(
+          validTracks[ti].coords,
+          nodes[uId].vertexIdx,
+          nodes[vId].vertexIdx
+        );
+        var segLen = Math.max(1, polylineLengthMeters(segCoords));
+        var modeWeight =
+          preferredMode && validTracks[ti].mode !== preferredMode ? segLen * 1.15 : segLen;
+        adj[uId].push({ to: vId, weight: modeWeight, coords: segCoords });
+        adj[vId].push({
+          to: uId,
+          weight: modeWeight,
+          coords: segCoords.slice().reverse()
+        });
+      }
+    }
+
+    // Connect START/END and cross-track transfer edges
+    var ENDPOINT_SNAP_M = 2800;
+    var TRANSFER_SNAP_M = 2200;
+
+    for (var n = 2; n < nodes.length; n++) {
+      var dS = distMeters(startPt, nodes[n].pt);
+      if (dS <= ENDPOINT_SNAP_M) {
+        adj[0].push({ to: n, weight: dS * 1.3, coords: [startPt, nodes[n].pt] });
+      }
+      var dE = distMeters(nodes[n].pt, endPt);
+      if (dE <= ENDPOINT_SNAP_M) {
+        adj[n].push({ to: 1, weight: dE * 1.3, coords: [nodes[n].pt, endPt] });
+      }
+    }
+
+    for (var n1 = 2; n1 < nodes.length; n1++) {
+      for (var n2 = n1 + 1; n2 < nodes.length; n2++) {
+        if (nodes[n1].trackIdx === nodes[n2].trackIdx) {
+          continue;
+        }
+        var dT = distMeters(nodes[n1].pt, nodes[n2].pt);
+        if (dT <= TRANSFER_SNAP_M) {
+          var transferCost = dT * 1.6 + 320;
+          adj[n1].push({ to: n2, weight: transferCost, coords: [nodes[n1].pt, nodes[n2].pt] });
+          adj[n2].push({ to: n1, weight: transferCost, coords: [nodes[n2].pt, nodes[n1].pt] });
+        }
+      }
+    }
+
+    // Dijkstra (graph has at most 40 nodes, instant execution)
+    var distArr = new Array(nodes.length);
+    var visited = new Array(nodes.length);
+    var prevNode = new Array(nodes.length);
+    var prevEdge = new Array(nodes.length);
+    for (var d = 0; d < nodes.length; d++) {
+      distArr[d] = Infinity;
+      visited[d] = false;
+      prevNode[d] = -1;
+      prevEdge[d] = null;
+    }
+    distArr[0] = 0;
+
+    for (var step = 0; step < nodes.length; step++) {
+      var bestU = -1;
+      var bestD = Infinity;
+      for (var q = 0; q < nodes.length; q++) {
+        if (!visited[q] && distArr[q] < bestD) {
+          bestD = distArr[q];
+          bestU = q;
+        }
+      }
+      if (bestU === -1 || bestU === 1) {
+        break;
+      }
+      visited[bestU] = true;
+      var edges = adj[bestU];
+      for (var e = 0; e < edges.length; e++) {
+        var edge = edges[e];
+        var cand = distArr[bestU] + edge.weight;
+        if (cand < distArr[edge.to]) {
+          distArr[edge.to] = cand;
+          prevNode[edge.to] = bestU;
+          prevEdge[edge.to] = edge;
+        }
+      }
+    }
+
+    if (prevNode[1] !== -1) {
+      var edgeStack = [];
+      var cur = 1;
+      while (cur !== 0 && prevNode[cur] !== -1) {
+        edgeStack.push(prevEdge[cur]);
+        cur = prevNode[cur];
+      }
+      edgeStack.reverse();
+
+      var resultCoords = [];
+      for (var s = 0; s < edgeStack.length; s++) {
+        var seg = edgeStack[s].coords;
+        for (var p = 0; p < seg.length; p++) {
+          if (
+            resultCoords.length === 0 ||
+            distMeters(resultCoords[resultCoords.length - 1], seg[p]) > 4
+          ) {
+            resultCoords.push(seg[p]);
+          }
+        }
+      }
+      if (resultCoords.length >= 2) {
+        return resultCoords;
+      }
+    }
+
+    // 3. Fallback smooth curved arc
+    return buildSmoothArcCoords(startPt, endPt);
+  }
+
+  function interpolateAlongPolyline(coords, cumDist, targetDist) {
+    if (!coords || coords.length === 0) {
+      return null;
+    }
+    if (coords.length === 1 || targetDist <= 0) {
+      return coords[0];
+    }
+    var total = cumDist[cumDist.length - 1];
+    if (targetDist >= total || total <= 0) {
+      return coords[coords.length - 1];
+    }
+    for (var i = 1; i < cumDist.length; i++) {
+      if (cumDist[i] >= targetDist) {
+        var segStart = cumDist[i - 1];
+        var segLen = cumDist[i] - segStart;
+        var ratio = segLen > 0 ? (targetDist - segStart) / segLen : 0;
+        var a = coords[i - 1];
+        var b = coords[i];
+        return [a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio];
+      }
+    }
+    return coords[coords.length - 1];
   }
 
   function checkWebGLSupport() {
@@ -266,6 +593,15 @@
     var titleText = (numLabel ? numLabel + '. ' : '') + (stop.name || stop.shortName || '');
 
     var html = '<div class="tmap-popup tmap-popup--stop">';
+    if (stop.img) {
+      html +=
+        '<div class="tmap-popup-thumb-wrap"><img class="tmap-popup-thumb" src="' +
+        escapeHtml(stop.img) +
+        '" alt="' +
+        escapeHtml(stop.name || '') +
+        '" loading="lazy" /></div>';
+    }
+
     var badgeHtml = buildPaymentBadgeHtml(stop.payment);
     if (badgeHtml) {
       html += badgeHtml;
@@ -317,6 +653,16 @@
     var tagClass = isSnack ? 'tmap-popup-badge snack' : 'tmap-popup-badge';
 
     var html = '<div class="tmap-popup tmap-popup--food">';
+
+    if (food.img) {
+      html +=
+        '<div class="tmap-popup-thumb-wrap"><img class="tmap-popup-thumb" src="' +
+        escapeHtml(food.img) +
+        '" alt="' +
+        escapeHtml(food.name || '') +
+        '" loading="lazy" /></div>';
+    }
+
     html += '<span class="' + tagClass + '">' + escapeHtml(tagText) + '</span> ';
     html += buildPaymentBadgeHtml(food.payment);
 
@@ -383,6 +729,10 @@
     return html;
   }
 
+  function emptyFeatureCollection() {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
   /**
    * @param {HTMLElement|string} containerEl
    * @param {Object} [callbacks]
@@ -400,22 +750,27 @@
       onStopClick: typeof cb.onStopClick === 'function' ? cb.onStopClick : null,
       onFoodClick: typeof cb.onFoodClick === 'function' ? cb.onFoodClick : null,
       onTourStep: typeof cb.onTourStep === 'function' ? cb.onTourStep : null,
-      onTourEnd: typeof cb.onTourEnd === 'function' ? cb.onTourEnd : null
+      onTourEnd: typeof cb.onTourEnd === 'function' ? cb.onTourEnd : null,
+      onModeChange: typeof cb.onModeChange === 'function' ? cb.onModeChange : null
     };
 
     this.map = null;
     this.styleMode = 'vector';
-    this.mode = null; // 'overview' | 'day'
+    this.mode = null; // 'overview' | 'day' | 'dining'
     this.overviewData = null;
+    this.overviewDays = [];
     this.overviewDayFilter = 'all';
     this.currentDay = null;
     this.allFoods = [];
+    this.diningFoods = [];
     this.layerState = { showMeals: false, showSnacks: false };
     this.forcedFoodIds = new Set();
 
     this.activeStopId = null;
     this.activeFoodId = null;
     this.activePresetId = null;
+    this.activeLeg = null; // { coords: [[lng,lat],...], mode: 'rail'|'walk', color: string }
+    this.beaconPoint = null; // { lngLat: [lng,lat], color: string }
 
     this.stopMarkers = new Map();
     this.foodMarkers = new Map();
@@ -426,6 +781,8 @@
     this.tourIndex = -1;
     this.tourActive = false;
 
+    this._beaconRaf = null;
+    this._beaconHoldTimer = null;
     this._styleReady = false;
     this._destroyed = false;
     this._fallbackActive = false;
@@ -454,7 +811,7 @@
     if (!checkWebGLSupport()) {
       this._renderFallback(
         'WebGL 지도를 표시할 수 없습니다',
-        '현재 브라우저 또는 기기에서 WebGL 가속이 비활성화되어 있습니다. 우측 일정 안내와 이동 경로 텍스트는 정상적으로 확인할 수 있습니다.'
+        '현재 브라우저 또는 기기에서 WebGL 가속이 비활성화되어 있습니다. 일정 안내와 이동 경로 텍스트는 정상적으로 확인할 수 있습니다.'
       );
       return;
     }
@@ -467,10 +824,10 @@
         zoom: DEFAULT_ZOOM,
         minZoom: 6.5,
         maxZoom: 19,
-        scrollZoom: false,
+        scrollZoom: true,
         attributionControl: { compact: true },
         cooperativeGestures: false,
-        fadeDuration: 200
+        fadeDuration: 180
       });
     } catch (_err) {
       this._renderFallback(
@@ -533,7 +890,11 @@
       var status = err && typeof err.status === 'number' ? err.status : 0;
       var isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
-      if (!self._styleReady && !self._hasShownInitialStyleError && (isOffline || status === 0 || status >= 400)) {
+      if (
+        !self._styleReady &&
+        !self._hasShownInitialStyleError &&
+        (isOffline || status === 0 || status >= 400)
+      ) {
         self._hasShownInitialStyleError = true;
         self._showStatusBanner(
           isOffline
@@ -567,25 +928,39 @@
     this.map.on('zoomstart', stopOnUserInteract);
     this.map.on('rotatestart', stopOnUserInteract);
 
-    // Observe container resize so sticky/responsive layouts stay sharp
+    // Built-in ResizeObserver: guarantees zero canvas distortion on mobile sheet height changes (22/42/64dvh) or tab switch
     if (typeof global.ResizeObserver === 'function') {
       try {
         this._resizeObserver = new global.ResizeObserver(function () {
           if (self._destroyed) {
             return;
           }
+          self.resize();
           if (self._resizeRaf) {
             global.cancelAnimationFrame(self._resizeRaf);
           }
-          self._resizeRaf = global.requestAnimationFrame(function () {
-            self._resizeRaf = null;
-            self.resize();
-          });
+          if (typeof global.requestAnimationFrame === 'function') {
+            self._resizeRaf = global.requestAnimationFrame(function () {
+              self._resizeRaf = null;
+              self.resize();
+            });
+          }
         });
         this._resizeObserver.observe(this.container);
       } catch (_roErr) {
         this._resizeObserver = null;
       }
+    }
+  };
+
+  TripMapEngine.prototype._setMode = function (nextMode) {
+    var prev = this.mode;
+    this.mode = nextMode;
+    if (this.container) {
+      this.container.setAttribute('data-map-mode', nextMode || '');
+    }
+    if (prev !== nextMode && this.callbacks.onModeChange) {
+      this.callbacks.onModeChange(nextMode);
     }
   };
 
@@ -628,8 +1003,8 @@
   };
 
   /**
-   * Toggle `.is-zoomed-out` on container when zoom < 12.2 so crowded pin labels
-   * stay hidden at regional scale and reappear cleanly when zoomed into city areas.
+   * Toggle `.is-zoomed-out` on container when zoom < 12.2 so crowded non-active pin labels
+   * stay hidden at regional scale and reappear cleanly when zoomed in.
    */
   TripMapEngine.prototype._syncZoomClass = function () {
     if (!this.container || !this.map || this._destroyed || this._fallbackActive) {
@@ -645,7 +1020,7 @@
 
   /**
    * Switch between 'vector' (OpenFreeMap Bright) and 'satellite' (Esri World Imagery + labels).
-   * Automatically restores tracks, markers, filters, and active selection on style.load.
+   * Automatically restores all tracks, active leg, beacon, markers, filters, and active selection on style.load.
    */
   TripMapEngine.prototype.setStyleMode = function (mode) {
     var nextMode = mode === 'satellite' ? 'satellite' : 'vector';
@@ -678,47 +1053,68 @@
   };
 
   /**
-   * Restore all custom GeoJSON track layers and marker states after style.load.
-   * Preserves the current camera viewport without re-fitting bounds.
+   * Restore all custom GeoJSON layers and markers after style.load without resetting camera.
    */
   TripMapEngine.prototype._restoreSceneAfterStyleLoad = function () {
     if (this._destroyed || this._fallbackActive || !this.map) {
       return;
     }
 
+    this._syncTrackLayers();
+    this._syncActiveLegLayers();
+    this._syncBeaconLayer();
+
     if (this.mode === 'overview') {
-      this._syncTrackLayers();
       if (this.overviewMarkers.length === 0 && this.overviewData) {
         this._renderOverviewMarkers();
       }
     } else if (this.mode === 'day') {
-      this._syncTrackLayers();
       if (this.stopMarkers.size === 0 && this.currentDay) {
         this._renderStopMarkers();
       }
       this._syncFoodMarkers();
       this._applyActiveMarkerClasses();
+    } else if (this.mode === 'dining') {
+      if (this.foodMarkers.size === 0 && this.diningFoods.length > 0) {
+        this._renderDiningMarkers();
+      }
+      this._applyActiveMarkerClasses();
     }
   };
 
   /**
-   * Render Kansai 4-day overview tracks and major landmark pins.
-   * @param {Object} overviewData - { tracks: [...], pins: [...] }
-   * @param {string} [dayFilter='all'] - 'all' | 'day1' | 'day2' | 'day3' | 'day4'
+   * Render Kansai 4-day round-trip overview routes and major landmark pins.
+   * Supports v3 `renderOverview(overviewData, daysArray)` and legacy `renderOverview(overviewData, dayFilter)`.
+   * Clicking a landmark pin invokes `onStopClick(stopId, dayId)`.
    */
-  TripMapEngine.prototype.renderOverview = function (overviewData, dayFilter) {
+  TripMapEngine.prototype.renderOverview = function (overviewData, daysArrayOrFilter) {
     this.stopTour();
+    this._stopBeaconAnimation();
     this._closePopup();
 
-    this.mode = 'overview';
     this.overviewData = overviewData || { tracks: [], pins: [] };
-    this.overviewDayFilter = normalizeDayKey(dayFilter || 'all');
+    if (Array.isArray(daysArrayOrFilter)) {
+      this.overviewDays = daysArrayOrFilter;
+      this.overviewDayFilter = 'all';
+    } else if (typeof daysArrayOrFilter === 'string' && daysArrayOrFilter.trim() !== '') {
+      this.overviewDayFilter = normalizeDayKey(daysArrayOrFilter);
+      if (this.overviewDays.length === 0 && global.TRIP_DATA && Array.isArray(global.TRIP_DATA.days)) {
+        this.overviewDays = global.TRIP_DATA.days;
+      }
+    } else {
+      this.overviewDayFilter = 'all';
+      if (global.TRIP_DATA && Array.isArray(global.TRIP_DATA.days)) {
+        this.overviewDays = global.TRIP_DATA.days;
+      }
+    }
 
     this.currentDay = null;
     this.activePresetId = null;
+    this.activeLeg = null;
     this.activeStopId = null;
     this.activeFoodId = null;
     this.forcedFoodIds.clear();
+    this._setMode('overview');
 
     if (this._destroyed || this._fallbackActive || !this.map) {
       return;
@@ -726,22 +1122,21 @@
 
     this._clearAllMarkers();
     this._syncTrackLayers();
+    this._syncActiveLegLayers();
+    this._syncBeaconLayer();
     this._renderOverviewMarkers();
     this._fitOverviewBounds(this.overviewDayFilter);
   };
 
   /**
-   * Render a single day's rail/walk routes, numbered stop pins, and optional meal/snack pins.
-   * Uses the day's default mapPreset if provided, otherwise fits the entire day extent.
-   * @param {Object} dayObj
-   * @param {Array} allFoods
-   * @param {{ showMeals?: boolean, showSnacks?: boolean }} [layerState]
+   * Render a single day's complete round-trip routes, numbered stop pins, and optional food pins.
+   * Automatically frames the day's default preset when available.
    */
   TripMapEngine.prototype.renderDay = function (dayObj, allFoods, layerState) {
     this.stopTour();
+    this._stopBeaconAnimation();
     this._closePopup();
 
-    this.mode = 'day';
     this.currentDay = dayObj || null;
     this.allFoods = Array.isArray(allFoods) ? allFoods : [];
     this.layerState = {
@@ -749,9 +1144,11 @@
       showSnacks: Boolean(layerState && layerState.showSnacks)
     };
     this.forcedFoodIds.clear();
+    this.activeLeg = null;
     this.activeStopId = null;
     this.activeFoodId = null;
     this.activePresetId = null;
+    this._setMode('day');
 
     if (this._destroyed || this._fallbackActive || !this.map) {
       return;
@@ -759,6 +1156,8 @@
 
     this._clearAllMarkers();
     this._syncTrackLayers();
+    this._syncActiveLegLayers();
+    this._syncBeaconLayer();
     this._renderStopMarkers();
     this._syncFoodMarkers();
 
@@ -768,6 +1167,189 @@
     } else {
       this._fitDayBounds(this.currentDay);
     }
+  };
+
+  /**
+   * Core v3 turn-by-turn navigation method:
+   * - Highlights the active route leg between prevStop and stopId (8px white casing + 5px bright theme line, dashed for walk)
+   * - Tones down non-active day tracks to opacity 0.28
+   * - Animates a glowing beacon dot along the real track geometry over 1.1s
+   * - Smartly frames both prevStop and stopId (`fitBounds`, maxZoom 15.2, duration 650ms) or eases to first stop
+   * - Pulse-highlights the active stop marker (`.is-active`)
+   *
+   * @param {string} stopId
+   * @param {{ fitLeg?: boolean, animateBeacon?: boolean, openPopup?: boolean, zoom?: number, duration?: number, _fromTour?: boolean }} [opts]
+   * @returns {boolean}
+   */
+  TripMapEngine.prototype.focusStep = function (stopId, opts) {
+    if (this._destroyed || this._fallbackActive || !this.map || !this.currentDay) {
+      return false;
+    }
+    var stops = Array.isArray(this.currentDay.stops) ? this.currentDay.stops : [];
+    var targetIdx = -1;
+    for (var i = 0; i < stops.length; i++) {
+      if (stops[i] && stops[i].id === stopId) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx === -1) {
+      return false;
+    }
+
+    var target = stops[targetIdx];
+    var targetLngLat = extractLngLat(target);
+    if (!targetLngLat) {
+      return false;
+    }
+
+    var options = opts && typeof opts === 'object' ? opts : {};
+    var fitLeg = options.fitLeg !== false;
+    var animateBeacon = options.animateBeacon !== false;
+    var openPopup = options.openPopup === true;
+    var fromTour = Boolean(options._fromTour);
+
+    if (!fromTour && this.tourActive) {
+      this.stopTour();
+    }
+
+    this._stopBeaconAnimation();
+    this.activeStopId = target.id;
+    this.activeFoodId = null;
+    this.activePresetId = null;
+    this._applyActiveMarkerClasses();
+
+    var prevStop = targetIdx > 0 ? stops[targetIdx - 1] : null;
+    var prevLngLat = prevStop ? extractLngLat(prevStop) : null;
+    var themeColor = getDayColor(this.currentDay.id, this.currentDay.themeColor);
+
+    if (prevStop && prevLngLat) {
+      var legMode =
+        target.transitFromPrev && target.transitFromPrev.mode === 'walk'
+          ? 'walk'
+          : 'rail';
+      var legCoords = extractActiveLegCoords(
+        prevLngLat,
+        targetLngLat,
+        this.currentDay.tracks,
+        legMode
+      );
+
+      this.activeLeg = {
+        coords: legCoords,
+        mode: legMode,
+        color: themeColor
+      };
+
+      // Tone down inactive tracks to 0.28 and draw bright active leg on top
+      this._syncTrackLayers();
+      this._syncActiveLegLayers();
+
+      if (fitLeg) {
+        var bounds = new global.maplibregl.LngLatBounds(prevLngLat, prevLngLat);
+        bounds.extend(targetLngLat);
+        for (var c = 0; c < legCoords.length; c++) {
+          bounds.extend(legCoords[c]);
+        }
+        this.map.fitBounds(bounds, {
+          padding: LEG_FIT_PADDING,
+          maxZoom: typeof options.maxZoom === 'number' ? options.maxZoom : 15.2,
+          duration:
+            typeof options.duration === 'number' ? options.duration : LEG_FIT_DURATION,
+          essential: true
+        });
+      } else {
+        var moveMethod = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
+        this.map[moveMethod]({
+          center: targetLngLat,
+          zoom: typeof options.zoom === 'number' ? options.zoom : 14.8,
+          duration:
+            typeof options.duration === 'number' ? options.duration : EASE_FOCUS_DURATION,
+          essential: true
+        });
+      }
+
+      if (animateBeacon && legCoords.length >= 2) {
+        this._startBeaconAnimation(legCoords, themeColor, BEACON_DURATION_MS);
+      } else {
+        this._syncBeaconLayer();
+      }
+    } else {
+      // First stop: no incoming leg; keep full route clear and ease to starting point
+      this.activeLeg = null;
+      this._syncTrackLayers();
+      this._syncActiveLegLayers();
+      this._syncBeaconLayer();
+
+      var startMove = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
+      this.map[startMove]({
+        center: targetLngLat,
+        zoom: typeof options.zoom === 'number' ? options.zoom : 14.8,
+        duration:
+          typeof options.duration === 'number' ? options.duration : EASE_FOCUS_DURATION,
+        essential: true
+      });
+    }
+
+    if (openPopup) {
+      this._openStopPopup(target, targetLngLat);
+    } else {
+      this._closePopup();
+    }
+
+    return true;
+  };
+
+  /**
+   * Backwards-compatible stop focus method; delegates internally to `focusStep`.
+   * Defaults to opening popup + zooming to 14.8 unless caller overrides opts.
+   */
+  TripMapEngine.prototype.focusStop = function (stopId, opts) {
+    var options = opts && typeof opts === 'object' ? opts : {};
+    var merged = {
+      fitLeg: typeof options.fitLeg === 'boolean' ? options.fitLeg : false,
+      animateBeacon:
+        typeof options.animateBeacon === 'boolean' ? options.animateBeacon : false,
+      openPopup: options.openPopup !== false,
+      zoom: typeof options.zoom === 'number' ? options.zoom : 14.8,
+      duration: options.duration,
+      _fromTour: Boolean(options._fromTour)
+    };
+    return this.focusStep(stopId, merged);
+  };
+
+  /**
+   * Dining tab map mode: render all filtered restaurant & snack pins and fit map bounds cleanly.
+   * Clicking a pin opens a rich photo-thumbnail popup and invokes `onFoodClick(foodId)`.
+   *
+   * @param {Array} allFoods
+   * @param {Array} [filteredFoods]
+   */
+  TripMapEngine.prototype.renderDiningMap = function (allFoods, filteredFoods) {
+    this.stopTour();
+    this._stopBeaconAnimation();
+    this._closePopup();
+
+    this.allFoods = Array.isArray(allFoods) ? allFoods : [];
+    this.diningFoods = Array.isArray(filteredFoods) ? filteredFoods : this.allFoods;
+    this.currentDay = null;
+    this.activePresetId = null;
+    this.activeLeg = null;
+    this.activeStopId = null;
+    this.activeFoodId = null;
+    this.forcedFoodIds.clear();
+    this._setMode('dining');
+
+    if (this._destroyed || this._fallbackActive || !this.map) {
+      return;
+    }
+
+    this._clearAllMarkers();
+    this._syncTrackLayers();
+    this._syncActiveLegLayers();
+    this._syncBeaconLayer();
+    this._renderDiningMarkers();
+    this._fitDiningBounds(this.diningFoods);
   };
 
   TripMapEngine.prototype._findDefaultPreset = function (dayObj) {
@@ -788,7 +1370,6 @@
       return null;
     }
     var b = preset.bounds;
-    // [[minLng, minLat], [maxLng, maxLat]]
     if (b.length === 2 && Array.isArray(b[0]) && Array.isArray(b[1])) {
       var lng1 = toFiniteNumber(b[0][0]);
       var lat1 = toFiniteNumber(b[0][1]);
@@ -801,7 +1382,6 @@
         ];
       }
     }
-    // [minLng, minLat, maxLng, maxLat]
     if (b.length === 4) {
       var fLng1 = toFiniteNumber(b[0]);
       var fLat1 = toFiniteNumber(b[1]);
@@ -819,9 +1399,6 @@
 
   /**
    * Smoothly move the map viewport to a smart area preset defined in `dayObj.mapPresets`.
-   * @param {string} presetId
-   * @param {{ duration?: number }} [options]
-   * @returns {boolean}
    */
   TripMapEngine.prototype.applyPreset = function (presetId, options) {
     if (this._destroyed || this._fallbackActive || !this.map || !this.currentDay) {
@@ -846,10 +1423,15 @@
     if (!preset) {
       if (presetId === 'full') {
         this.stopTour();
+        this._stopBeaconAnimation();
         this._closePopup();
         this.activePresetId = 'full';
+        this.activeLeg = null;
         this.activeStopId = null;
         this.activeFoodId = null;
+        this._syncTrackLayers();
+        this._syncActiveLegLayers();
+        this._syncBeaconLayer();
         this._applyActiveMarkerClasses();
         this._fitDayBounds(this.currentDay, duration);
         return true;
@@ -858,10 +1440,15 @@
     }
 
     this.stopTour();
+    this._stopBeaconAnimation();
     this._closePopup();
     this.activePresetId = preset.id;
+    this.activeLeg = null;
     this.activeStopId = null;
     this.activeFoodId = null;
+    this._syncTrackLayers();
+    this._syncActiveLegLayers();
+    this._syncBeaconLayer();
     this._applyActiveMarkerClasses();
 
     var swNe = this._extractPresetBounds(preset);
@@ -901,7 +1488,6 @@
 
   /**
    * Toggle meal and snack markers immediately without changing map zoom or center.
-   * @param {{ showMeals?: boolean, showSnacks?: boolean }} layerState
    */
   TripMapEngine.prototype.setFoodLayers = function (layerState) {
     if (!layerState || typeof layerState !== 'object') {
@@ -914,7 +1500,6 @@
       this.layerState.showSnacks = layerState.showSnacks;
     }
 
-    // Clear forced food markers of categories the user explicitly turned off
     var self = this;
     if (this.forcedFoodIds.size > 0) {
       var foodById = this._indexFoods();
@@ -925,7 +1510,10 @@
           return;
         }
         var isSnack = f.kind === 'snack';
-        if ((isSnack && !self.layerState.showSnacks) || (!isSnack && !self.layerState.showMeals)) {
+        if (
+          (isSnack && !self.layerState.showSnacks) ||
+          (!isSnack && !self.layerState.showMeals)
+        ) {
           self.forcedFoodIds.delete(id);
           if (self.activeFoodId === id) {
             self.activeFoodId = null;
@@ -944,95 +1532,7 @@
   };
 
   /**
-   * Move smoothly to a stop in the current day and pulse-highlight its marker.
-   * Supports `{ openPopup: false, zoom }` for unobtrusive Scroll-Sync tracking.
-   * @param {string} stopId
-   * @param {{ openPopup?: boolean, zoom?: number, duration?: number, force?: boolean, _fromTour?: boolean }} [opts]
-   * @returns {boolean}
-   */
-  TripMapEngine.prototype.focusStop = function (stopId, opts) {
-    if (this._destroyed || this._fallbackActive || !this.map || !this.currentDay) {
-      return false;
-    }
-    var stops = Array.isArray(this.currentDay.stops) ? this.currentDay.stops : [];
-    var target = null;
-    for (var i = 0; i < stops.length; i++) {
-      if (stops[i] && stops[i].id === stopId) {
-        target = stops[i];
-        break;
-      }
-    }
-    if (!target) {
-      return false;
-    }
-    var lngLat = extractLngLat(target);
-    if (!lngLat) {
-      return false;
-    }
-
-    var options = opts && typeof opts === 'object' ? opts : {};
-    var openPopup = options.openPopup !== false;
-    var fromTour = Boolean(options._fromTour);
-
-    if (!fromTour && this.tourActive) {
-      this.stopTour();
-    }
-
-    // Avoid redundant camera nudges during Scroll-Sync when stop is already active
-    if (!openPopup && !options.force && this.activeStopId === target.id) {
-      return true;
-    }
-
-    this.activeStopId = target.id;
-    this.activeFoodId = null;
-    this._applyActiveMarkerClasses();
-
-    if (openPopup) {
-      this._openStopPopup(target, lngLat);
-      var clickZoom = typeof options.zoom === 'number' ? options.zoom : 14.8;
-      this.map.flyTo({
-        center: lngLat,
-        zoom: clickZoom,
-        speed: 1.2,
-        curve: 1.3,
-        essential: true
-      });
-    } else {
-      // Scroll-Sync mode: keep map unobstructed (close stale popup) and glide via easeTo
-      this._closePopup();
-      var syncZoom;
-      if (typeof options.zoom === 'number') {
-        syncZoom = options.zoom;
-      } else {
-        var curZoom =
-          typeof this.map.getZoom === 'function' ? this.map.getZoom() : 14.2;
-        if (curZoom < 13.6) {
-          syncZoom = 14.2;
-        } else if (curZoom > 15.2) {
-          syncZoom = 14.6;
-        } else {
-          syncZoom = curZoom;
-        }
-      }
-      var moveMethod = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
-      this.map[moveMethod]({
-        center: lngLat,
-        zoom: syncZoom,
-        duration:
-          typeof options.duration === 'number'
-            ? options.duration
-            : SCROLL_SYNC_DURATION,
-        essential: true
-      });
-    }
-
-    return true;
-  };
-
-  /**
-   * Automatically reveal a meal/snack marker if hidden, fly to it, and open its popup.
-   * @param {string} foodId
-   * @returns {boolean}
+   * Automatically reveal a meal/snack marker if hidden, fly to it, and open its rich photo popup.
    */
   TripMapEngine.prototype.focusFood = function (foodId) {
     if (this._destroyed || this._fallbackActive || !this.map) {
@@ -1056,7 +1556,6 @@
     if (this.mode === 'day') {
       this._syncFoodMarkers();
     } else {
-      // Ensure marker exists even if focusFood is called outside day mode
       this._ensureSingleFoodMarker(food);
     }
 
@@ -1077,23 +1576,31 @@
   };
 
   /**
-   * Re-fit map bounds to the full extent of the currently rendered day or overview.
+   * Re-fit map bounds to the full extent of the currently rendered mode (overview, day, or dining).
    */
   TripMapEngine.prototype.fitCurrent = function () {
     if (this._destroyed || this._fallbackActive || !this.map) {
       return;
     }
+    this._stopBeaconAnimation();
     if (this.mode === 'overview') {
       this._fitOverviewBounds(this.overviewDayFilter);
     } else if (this.mode === 'day') {
       this.activePresetId = null;
+      this.activeLeg = null;
+      this._syncTrackLayers();
+      this._syncActiveLegLayers();
+      this._syncBeaconLayer();
       this._fitDayBounds(this.currentDay);
+    } else if (this.mode === 'dining') {
+      this._fitDiningBounds(this.diningFoods);
     }
   };
 
   /**
-   * Step through the current day's stops sequentially every 2.6 seconds.
-   * Automatically cancels if the user drags/interacts with the map or calls stopTour().
+   * Guided tour: step through the current day's stops every 3.2 seconds using
+   * `focusStep(..., { fitLeg: true, animateBeacon: true, openPopup: false })`.
+   * Notifies `onTourStep(stop, idx, total)` and `onTourEnd()`.
    */
   TripMapEngine.prototype.startTour = function () {
     if (this._destroyed || this._fallbackActive || !this.map || this.mode !== 'day') {
@@ -1112,7 +1619,6 @@
       return;
     }
 
-    // Reset any prior timer without firing spurious onTourEnd
     this._clearTourTimer();
     this.tourActive = true;
     this.tourIndex = 0;
@@ -1130,9 +1636,14 @@
         return;
       }
 
-      self.focusStop(stop.id, { _fromTour: true });
+      self.focusStep(stop.id, {
+        fitLeg: true,
+        animateBeacon: true,
+        openPopup: false,
+        _fromTour: true
+      });
       if (self.callbacks.onTourStep) {
-        self.callbacks.onTourStep(stop.id, self.tourIndex, total);
+        self.callbacks.onTourStep(stop, self.tourIndex, total);
       }
 
       self.tourTimer = global.setTimeout(function () {
@@ -1188,19 +1699,20 @@
   };
 
   /**
-   * Clean up map resources, listeners, markers, and ResizeObserver.
+   * Clean up map resources, animations, listeners, markers, and ResizeObserver.
    */
   TripMapEngine.prototype.destroy = function () {
     if (this._destroyed) {
       return;
     }
     this.stopTour();
+    this._stopBeaconAnimation();
     this._destroyed = true;
     this._closePopup();
     this._clearAllMarkers();
     this._clearStatusBanner();
 
-    if (this._resizeRaf) {
+    if (this._resizeRaf && typeof global.cancelAnimationFrame === 'function') {
       global.cancelAnimationFrame(this._resizeRaf);
       this._resizeRaf = null;
     }
@@ -1223,7 +1735,91 @@
   };
 
   /* ------------------------------------------------------------------
-   * Internal GeoJSON track layer management
+   * Internal Moving Beacon Animation (requestAnimationFrame)
+   * ------------------------------------------------------------------ */
+
+  TripMapEngine.prototype._stopBeaconAnimation = function () {
+    if (this._beaconRaf !== null && typeof global.cancelAnimationFrame === 'function') {
+      global.cancelAnimationFrame(this._beaconRaf);
+      this._beaconRaf = null;
+    }
+    if (this._beaconHoldTimer !== null) {
+      global.clearTimeout(this._beaconHoldTimer);
+      this._beaconHoldTimer = null;
+    }
+    this.beaconPoint = null;
+    this._syncBeaconLayer();
+  };
+
+  TripMapEngine.prototype._startBeaconAnimation = function (coords, color, durationMs) {
+    this._stopBeaconAnimation();
+    if (!coords || coords.length < 2 || this._destroyed || this._fallbackActive) {
+      return;
+    }
+
+    var cumDist = [0];
+    var running = 0;
+    for (var i = 1; i < coords.length; i++) {
+      running += distMeters(coords[i - 1], coords[i]);
+      cumDist.push(running);
+    }
+
+    var self = this;
+    var duration = typeof durationMs === 'number' && durationMs > 0 ? durationMs : BEACON_DURATION_MS;
+    var nowFn =
+      typeof global.performance !== 'undefined' && typeof global.performance.now === 'function'
+        ? function () {
+            return global.performance.now();
+          }
+        : function () {
+            return Date.now();
+          };
+
+    if (typeof global.requestAnimationFrame !== 'function') {
+      this.beaconPoint = { lngLat: coords[coords.length - 1], color: color };
+      this._syncBeaconLayer();
+      return;
+    }
+
+    var startTime = nowFn();
+
+    var tick = function () {
+      if (self._destroyed || self._fallbackActive) {
+        self._beaconRaf = null;
+        return;
+      }
+      var elapsed = nowFn() - startTime;
+      var t = Math.min(1, Math.max(0, elapsed / duration));
+      // Smooth cubic ease-in-out
+      var eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      var pt = interpolateAlongPolyline(coords, cumDist, eased * running);
+
+      if (pt) {
+        self.beaconPoint = { lngLat: pt, color: color };
+        self._syncBeaconLayer();
+      }
+
+      if (t < 1) {
+        self._beaconRaf = global.requestAnimationFrame(tick);
+      } else {
+        self._beaconRaf = null;
+        self._beaconHoldTimer = global.setTimeout(function () {
+          self._beaconHoldTimer = null;
+          if (!self._destroyed) {
+            self.beaconPoint = null;
+            self._syncBeaconLayer();
+          }
+        }, BEACON_HOLD_MS);
+      }
+    };
+
+    this.beaconPoint = { lngLat: coords[0], color: color };
+    this._syncBeaconLayer();
+    this._beaconRaf = global.requestAnimationFrame(tick);
+  };
+
+  /* ------------------------------------------------------------------
+   * Internal GeoJSON Track, Active Leg & Beacon Layer Management
    * ------------------------------------------------------------------ */
 
   TripMapEngine.prototype._buildTrackGeoJson = function () {
@@ -1239,18 +1835,20 @@
         if (coords.length < 2) {
           continue;
         }
-        var highlighted =
-          filter === 'all' || matchesDayFilter(tr.day || tr.dayId, filter);
+        var dayKey = tr.day || tr.dayId || 'day1';
+        var highlighted = filter === 'all' || matchesDayFilter(dayKey, filter);
         var trackMode = tr.mode === 'walk' ? 'walk' : 'rail';
+        var lineColor = getDayColor(dayKey, tr.color);
+
         features.push({
           type: 'Feature',
           properties: {
             id: tr.id || 'ov-track-' + i,
             label: tr.label || '',
             mode: trackMode,
-            color: tr.color || (trackMode === 'walk' ? '#1E5649' : '#1C3557'),
-            opacity: highlighted ? 0.95 : 0.16,
-            casingOpacity: highlighted ? 0.94 : 0.12,
+            color: lineColor,
+            opacity: highlighted ? 0.94 : 0.16,
+            casingOpacity: highlighted ? 0.92 : 0.12,
             dimmed: highlighted ? 0 : 1
           },
           geometry: {
@@ -1260,8 +1858,11 @@
         });
       }
     } else if (this.mode === 'day' && this.currentDay && Array.isArray(this.currentDay.tracks)) {
-      var dayColor = this.currentDay.themeColor || '#1C3557';
+      var dayColor = getDayColor(this.currentDay.id, this.currentDay.themeColor);
       var dayTracks = this.currentDay.tracks;
+      var hasActiveLeg = Boolean(this.activeLeg && this.activeLeg.coords && this.activeLeg.coords.length >= 2);
+      var baseOpacity = hasActiveLeg ? 0.28 : 0.94;
+      var baseCasingOpacity = hasActiveLeg ? 0.24 : 0.92;
 
       for (var j = 0; j < dayTracks.length; j++) {
         var dtr = dayTracks[j];
@@ -1276,9 +1877,9 @@
             id: dtr.id || 'day-track-' + j,
             label: dtr.label || '',
             mode: dMode,
-            color: dtr.color || (dMode === 'walk' ? '#1E5649' : dayColor),
-            opacity: 0.95,
-            casingOpacity: 0.94,
+            color: dayColor,
+            opacity: baseOpacity,
+            casingOpacity: baseCasingOpacity,
             dimmed: 0
           },
           geometry: {
@@ -1292,6 +1893,49 @@
     return {
       type: 'FeatureCollection',
       features: features
+    };
+  };
+
+  TripMapEngine.prototype._buildActiveLegGeoJson = function () {
+    if (!this.activeLeg || !Array.isArray(this.activeLeg.coords) || this.activeLeg.coords.length < 2) {
+      return emptyFeatureCollection();
+    }
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            mode: this.activeLeg.mode === 'walk' ? 'walk' : 'rail',
+            color: this.activeLeg.color || DAY_PALETTE.day1
+          },
+          geometry: {
+            type: 'LineString',
+            coordinates: this.activeLeg.coords
+          }
+        }
+      ]
+    };
+  };
+
+  TripMapEngine.prototype._buildBeaconGeoJson = function () {
+    if (!this.beaconPoint || !Array.isArray(this.beaconPoint.lngLat)) {
+      return emptyFeatureCollection();
+    }
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            color: this.beaconPoint.color || DAY_PALETTE.day1
+          },
+          geometry: {
+            type: 'Point',
+            coordinates: this.beaconPoint.lngLat
+          }
+        }
+      ]
     };
   };
 
@@ -1369,7 +2013,7 @@
         }
       });
 
-      // 2. Highlighted rail tracks: 7.5px white casing + 4.5px solid foreground line
+      // 2. Base rail tracks: white casing 7.5px + solid foreground 4.5px
       this.map.addLayer({
         id: 'tmap-tracks-rail-casing',
         type: 'line',
@@ -1402,7 +2046,7 @@
         }
       });
 
-      // 3. Highlighted walk tracks: white casing + clean dashed line [2, 1.5]
+      // 3. Base walk tracks: white casing 6px + dashed line [2, 1.5]
       this.map.addLayer({
         id: 'tmap-tracks-walk-casing',
         type: 'line',
@@ -1436,12 +2080,144 @@
         }
       });
     } catch (_layerErr) {
-      // Style may be mid-transition; style.load will re-invoke _syncTrackLayers
+      // Style may be mid-transition; style.load will re-invoke
+    }
+  };
+
+  TripMapEngine.prototype._syncActiveLegLayers = function () {
+    if (!this.map || !this._styleReady || this._destroyed || this._fallbackActive) {
+      return;
+    }
+
+    var geojson = this._buildActiveLegGeoJson();
+    var existingSource = null;
+    try {
+      existingSource = this.map.getSource(ACTIVE_LEG_SOURCE_ID);
+    } catch (_err) {
+      return;
+    }
+
+    if (existingSource) {
+      existingSource.setData(geojson);
+      return;
+    }
+
+    try {
+      this.map.addSource(ACTIVE_LEG_SOURCE_ID, {
+        type: 'geojson',
+        data: geojson
+      });
+
+      // Active leg white casing (8px) rendered on top of toned-down base routes
+      this.map.addLayer({
+        id: 'tmap-active-leg-casing',
+        type: 'line',
+        source: ACTIVE_LEG_SOURCE_ID,
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round'
+        },
+        paint: {
+          'line-color': '#FFFFFF',
+          'line-width': 8,
+          'line-opacity': 0.96
+        }
+      });
+
+      // Active leg rail line (5px solid bright theme color)
+      this.map.addLayer({
+        id: 'tmap-active-leg',
+        type: 'line',
+        source: ACTIVE_LEG_SOURCE_ID,
+        filter: ['!=', ['get', 'mode'], 'walk'],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round'
+        },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 5,
+          'line-opacity': 1
+        }
+      });
+
+      // Active leg walk line (4.5px dashed bright theme color)
+      this.map.addLayer({
+        id: 'tmap-active-leg-walk',
+        type: 'line',
+        source: ACTIVE_LEG_SOURCE_ID,
+        filter: ['==', ['get', 'mode'], 'walk'],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round'
+        },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 4.5,
+          'line-dasharray': [2, 1.5],
+          'line-opacity': 1
+        }
+      });
+    } catch (_err) {
+      // Ignore if mid-style transition
+    }
+  };
+
+  TripMapEngine.prototype._syncBeaconLayer = function () {
+    if (!this.map || !this._styleReady || this._destroyed || this._fallbackActive) {
+      return;
+    }
+
+    var geojson = this._buildBeaconGeoJson();
+    var existingSource = null;
+    try {
+      existingSource = this.map.getSource(BEACON_SOURCE_ID);
+    } catch (_err) {
+      return;
+    }
+
+    if (existingSource) {
+      existingSource.setData(geojson);
+      return;
+    }
+
+    try {
+      this.map.addSource(BEACON_SOURCE_ID, {
+        type: 'geojson',
+        data: geojson
+      });
+
+      this.map.addLayer({
+        id: 'tmap-beacon-halo',
+        type: 'circle',
+        source: BEACON_SOURCE_ID,
+        paint: {
+          'circle-radius': 13,
+          'circle-color': ['get', 'color'],
+          'circle-opacity': 0.3,
+          'circle-blur': 0.45
+        }
+      });
+
+      this.map.addLayer({
+        id: 'tmap-beacon',
+        type: 'circle',
+        source: BEACON_SOURCE_ID,
+        paint: {
+          'circle-radius': 6.5,
+          'circle-color': ['get', 'color'],
+          'circle-stroke-color': '#FFFFFF',
+          'circle-stroke-width': 2.5,
+          'circle-opacity': 1
+        }
+      });
+    } catch (_err) {
+      // Ignore if mid-style transition
     }
   };
 
   /* ------------------------------------------------------------------
-   * Internal HTML Marker management
+   * Internal HTML Marker Management
    * ------------------------------------------------------------------ */
 
   TripMapEngine.prototype._clearAllMarkers = function () {
@@ -1459,6 +2235,55 @@
       this.overviewMarkers[i].marker.remove();
     }
     this.overviewMarkers = [];
+  };
+
+  TripMapEngine.prototype._resolveOverviewPinTarget = function (pin, lngLat) {
+    var rawDay = pin.day || pin.dayId || 'all';
+    var normalizedDay = normalizeDayKey(rawDay);
+    var resolvedDayId = normalizedDay === 'all' ? 'day1' : normalizedDay;
+
+    if (pin.stopId) {
+      return { stopId: pin.stopId, dayId: resolvedDayId };
+    }
+
+    var daysPool =
+      Array.isArray(this.overviewDays) && this.overviewDays.length > 0
+        ? this.overviewDays
+        : global.TRIP_DATA && Array.isArray(global.TRIP_DATA.days)
+          ? global.TRIP_DATA.days
+          : [];
+
+    var bestStopId = null;
+    var bestDayId = resolvedDayId;
+    var bestDist = Infinity;
+
+    for (var d = 0; d < daysPool.length; d++) {
+      var dayObj = daysPool[d];
+      if (!dayObj || !Array.isArray(dayObj.stops)) {
+        continue;
+      }
+      if (normalizedDay !== 'all' && normalizeDayKey(dayObj.id) !== normalizedDay) {
+        continue;
+      }
+      for (var s = 0; s < dayObj.stops.length; s++) {
+        var st = dayObj.stops[s];
+        var stPt = extractLngLat(st);
+        if (!stPt) {
+          continue;
+        }
+        var dist = distMeters(lngLat, stPt);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestStopId = st.id;
+          bestDayId = dayObj.id;
+        }
+      }
+    }
+
+    return {
+      stopId: bestStopId || pin.id || null,
+      dayId: bestDayId
+    };
   };
 
   TripMapEngine.prototype._renderOverviewMarkers = function () {
@@ -1483,16 +2308,21 @@
           return;
         }
 
+        var pinColor = isSharedPin
+          ? '#0F172A'
+          : getDayColor(pinDay, pin.color);
+
         var el = document.createElement('div');
         el.className = 'tmap-pin tmap-overview-pin';
         el.setAttribute('role', 'button');
         el.setAttribute('tabindex', '0');
         el.setAttribute('data-pin-id', pin.id || '');
         el.setAttribute('data-day', normalizeDayKey(pinDay));
-        el.setAttribute('aria-label', (pin.badge ? pin.badge + ' ' : '') + (pin.name || ''));
-        if (pin.color) {
-          el.style.setProperty('--pin-color', pin.color);
-        }
+        el.setAttribute(
+          'aria-label',
+          (pin.badge ? pin.badge + ' ' : '') + (pin.name || '')
+        );
+        el.style.setProperty('--pin-color', pinColor);
 
         var numSpan = document.createElement('span');
         numSpan.className = 'tmap-pin-num';
@@ -1510,6 +2340,10 @@
             evt.stopPropagation();
           }
           self._openOverviewPopup(pin, lngLat);
+          if (self.callbacks.onStopClick) {
+            var resolved = self._resolveOverviewPinTarget(pin, lngLat);
+            self.callbacks.onStopClick(resolved.stopId, resolved.dayId);
+          }
         };
 
         el.addEventListener('click', handleActivate);
@@ -1539,7 +2373,8 @@
     }
     var self = this;
     var stops = this.currentDay.stops;
-    var themeColor = this.currentDay.themeColor || '';
+    var dayId = this.currentDay.id || null;
+    var themeColor = getDayColor(dayId, this.currentDay.themeColor);
 
     for (var i = 0; i < stops.length; i++) {
       (function (stop, idx) {
@@ -1549,7 +2384,9 @@
         }
 
         var numText =
-          stop.num !== undefined && stop.num !== null ? String(stop.num) : String(idx + 1);
+          stop.num !== undefined && stop.num !== null
+            ? String(stop.num)
+            : String(idx + 1);
         var labelText = stop.shortName || stop.name || '';
 
         var el = document.createElement('div');
@@ -1558,9 +2395,7 @@
         el.setAttribute('tabindex', '0');
         el.setAttribute('data-stop-id', stop.id || '');
         el.setAttribute('aria-label', numText + '. ' + (stop.name || labelText));
-        if (themeColor) {
-          el.style.setProperty('--pin-color', themeColor);
-        }
+        el.style.setProperty('--pin-color', themeColor);
 
         var numSpan = document.createElement('span');
         numSpan.className = 'tmap-pin-num';
@@ -1585,7 +2420,7 @@
           self._applyActiveMarkerClasses();
           self._openStopPopup(stop, lngLat);
           if (self.callbacks.onStopClick) {
-            self.callbacks.onStopClick(stop.id);
+            self.callbacks.onStopClick(stop.id, dayId);
           }
         };
 
@@ -1609,6 +2444,19 @@
       })(stops[i], i);
     }
 
+    this._applyActiveMarkerClasses();
+  };
+
+  TripMapEngine.prototype._renderDiningMarkers = function () {
+    if (!this.map || !Array.isArray(this.diningFoods)) {
+      return;
+    }
+    for (var i = 0; i < this.diningFoods.length; i++) {
+      var food = this.diningFoods[i];
+      if (food && food.id && extractLngLat(food)) {
+        this._ensureSingleFoodMarker(food);
+      }
+    }
     this._applyActiveMarkerClasses();
   };
 
@@ -1640,7 +2488,6 @@
       }
     }
 
-    // Remove markers no longer needed
     var self = this;
     this.foodMarkers.forEach(function (entry, id) {
       if (!desiredFoods.has(id)) {
@@ -1649,7 +2496,6 @@
       }
     });
 
-    // Add newly desired food markers
     desiredFoods.forEach(function (food) {
       if (!self.foodMarkers.has(food.id)) {
         self._ensureSingleFoodMarker(food);
@@ -1680,7 +2526,6 @@
       'aria-label',
       (isSnack ? '간식 ' : '식당 ') + (food.name || '')
     );
-
     el.textContent = shortenFoodLabel(food.name || (isSnack ? '간식' : '식당'), 10);
 
     var handleActivate = function (evt) {
@@ -1762,7 +2607,7 @@
   };
 
   /* ------------------------------------------------------------------
-   * Internal Popup management
+   * Internal Popup Management
    * ------------------------------------------------------------------ */
 
   TripMapEngine.prototype._closePopup = function () {
@@ -1818,18 +2663,19 @@
   };
 
   /* ------------------------------------------------------------------
-   * Internal Bounds calculation
+   * Internal Bounds Calculation
    * ------------------------------------------------------------------ */
 
   TripMapEngine.prototype._fitPoints = function (points, padding, maxZoom, duration) {
     if (!this.map || !Array.isArray(points) || points.length === 0) {
       return;
     }
-    var animDuration = typeof duration === 'number' ? duration : 700;
+    var animDuration = typeof duration === 'number' ? duration : 650;
     if (points.length === 1) {
-      this.map.flyTo({
+      var moveMethod = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
+      this.map[moveMethod]({
         center: points[0],
-        zoom: Math.min(maxZoom || 14.5, 14.5),
+        zoom: Math.min(maxZoom || 14.8, 14.8),
         duration: animDuration,
         essential: true
       });
@@ -1843,7 +2689,7 @@
 
     this.map.fitBounds(bounds, {
       padding: padding || DAY_FIT_PADDING,
-      maxZoom: maxZoom || 15.5,
+      maxZoom: maxZoom || 15.4,
       duration: animDuration,
       essential: true
     });
@@ -1884,7 +2730,7 @@
     }
 
     var targetPoints = matchedPoints.length > 0 ? matchedPoints : allPoints;
-    this._fitPoints(targetPoints, OVERVIEW_FIT_PADDING, 14.5);
+    this._fitPoints(targetPoints, OVERVIEW_FIT_PADDING, 14.5, 650);
   };
 
   TripMapEngine.prototype._fitDayBounds = function (dayObj, duration) {
@@ -1912,6 +2758,20 @@
     }
 
     this._fitPoints(points, DAY_FIT_PADDING, 15.5, duration);
+  };
+
+  TripMapEngine.prototype._fitDiningBounds = function (foods) {
+    if (!Array.isArray(foods) || foods.length === 0) {
+      return;
+    }
+    var points = [];
+    for (var i = 0; i < foods.length; i++) {
+      var pt = extractLngLat(foods[i]);
+      if (pt) {
+        points.push(pt);
+      }
+    }
+    this._fitPoints(points, DINING_FIT_PADDING, 15.2, 650);
   };
 
   // Export globally
