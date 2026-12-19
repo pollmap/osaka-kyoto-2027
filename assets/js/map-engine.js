@@ -12,8 +12,10 @@
  *   - getStyleMode()
  *   - renderOverview(overviewData, dayFilter = 'all')
  *   - renderDay(dayObj, allFoods, layerState = { showMeals: false, showSnacks: false })
+ *   - applyPreset(presetId, options)
+ *   - getActivePresetId()
  *   - setFoodLayers({ showMeals, showSnacks })
- *   - focusStop(stopId)
+ *   - focusStop(stopId, opts = { openPopup: true, zoom: 14.8 })
  *   - focusFood(foodId)
  *   - fitCurrent()
  *   - startTour()
@@ -36,6 +38,9 @@
   var DAY_FIT_PADDING = { top: 60, bottom: 50, left: 50, right: 50 };
   var OVERVIEW_FIT_PADDING = { top: 56, bottom: 52, left: 52, right: 52 };
   var TOUR_INTERVAL_MS = 2600;
+  var ZOOM_LABEL_THRESHOLD = 12.2;
+  var PRESET_FIT_DURATION = 650;
+  var SCROLL_SYNC_DURATION = 550;
 
   var TRACK_SOURCE_ID = 'tmap-tracks-source';
   var TRACK_LAYER_IDS = [
@@ -351,6 +356,16 @@
       html += '<p class="tmap-popup-tip">' + escapeHtml(tipParts.join(' · ')) + '</p>';
     }
 
+    if (
+      typeof food.googleMapsUrl === 'string' &&
+      /^https?:\/\//i.test(food.googleMapsUrl)
+    ) {
+      html +=
+        '<p class="tmap-popup-meta"><a class="tmap-popup-link" href="' +
+        escapeHtml(food.googleMapsUrl) +
+        '" target="_blank" rel="noopener noreferrer">구글 지도 사진·리뷰 보기 ↗</a></p>';
+    }
+
     html += '</div>';
     return html;
   }
@@ -400,6 +415,7 @@
 
     this.activeStopId = null;
     this.activeFoodId = null;
+    this.activePresetId = null;
 
     this.stopMarkers = new Map();
     this.foodMarkers = new Map();
@@ -451,6 +467,7 @@
         zoom: DEFAULT_ZOOM,
         minZoom: 6.5,
         maxZoom: 19,
+        scrollZoom: false,
         attributionControl: { compact: true },
         cooperativeGestures: false,
         fadeDuration: 200
@@ -464,6 +481,7 @@
     }
 
     this.container.classList.add('tmap-ready');
+    this._syncZoomClass();
 
     try {
       this.map.addControl(
@@ -495,7 +513,17 @@
       self._hasShownInitialStyleError = false;
       self._clearStatusBanner();
       self._restoreSceneAfterStyleLoad();
+      self._syncZoomClass();
     });
+
+    var syncZoom = function () {
+      if (!self._destroyed) {
+        self._syncZoomClass();
+      }
+    };
+    this.map.on('zoom', syncZoom);
+    this.map.on('zoomend', syncZoom);
+    this.map.on('moveend', syncZoom);
 
     this.map.on('error', function (evt) {
       if (self._destroyed) {
@@ -600,6 +628,22 @@
   };
 
   /**
+   * Toggle `.is-zoomed-out` on container when zoom < 12.2 so crowded pin labels
+   * stay hidden at regional scale and reappear cleanly when zoomed into city areas.
+   */
+  TripMapEngine.prototype._syncZoomClass = function () {
+    if (!this.container || !this.map || this._destroyed || this._fallbackActive) {
+      return;
+    }
+    try {
+      var zoom = typeof this.map.getZoom === 'function' ? this.map.getZoom() : DEFAULT_ZOOM;
+      this.container.classList.toggle('is-zoomed-out', zoom < ZOOM_LABEL_THRESHOLD);
+    } catch (_err) {
+      // Ignore transient zoom read errors
+    }
+  };
+
+  /**
    * Switch between 'vector' (OpenFreeMap Bright) and 'satellite' (Esri World Imagery + labels).
    * Automatically restores tracks, markers, filters, and active selection on style.load.
    */
@@ -671,6 +715,7 @@
     this.overviewDayFilter = normalizeDayKey(dayFilter || 'all');
 
     this.currentDay = null;
+    this.activePresetId = null;
     this.activeStopId = null;
     this.activeFoodId = null;
     this.forcedFoodIds.clear();
@@ -687,6 +732,7 @@
 
   /**
    * Render a single day's rail/walk routes, numbered stop pins, and optional meal/snack pins.
+   * Uses the day's default mapPreset if provided, otherwise fits the entire day extent.
    * @param {Object} dayObj
    * @param {Array} allFoods
    * @param {{ showMeals?: boolean, showSnacks?: boolean }} [layerState]
@@ -705,6 +751,7 @@
     this.forcedFoodIds.clear();
     this.activeStopId = null;
     this.activeFoodId = null;
+    this.activePresetId = null;
 
     if (this._destroyed || this._fallbackActive || !this.map) {
       return;
@@ -714,7 +761,142 @@
     this._syncTrackLayers();
     this._renderStopMarkers();
     this._syncFoodMarkers();
-    this._fitDayBounds(this.currentDay);
+
+    var defaultPreset = this._findDefaultPreset(this.currentDay);
+    if (defaultPreset) {
+      this.applyPreset(defaultPreset.id, { duration: PRESET_FIT_DURATION });
+    } else {
+      this._fitDayBounds(this.currentDay);
+    }
+  };
+
+  TripMapEngine.prototype._findDefaultPreset = function (dayObj) {
+    if (!dayObj || !Array.isArray(dayObj.mapPresets)) {
+      return null;
+    }
+    for (var i = 0; i < dayObj.mapPresets.length; i++) {
+      var p = dayObj.mapPresets[i];
+      if (p && p.default === true && p.id) {
+        return p;
+      }
+    }
+    return null;
+  };
+
+  TripMapEngine.prototype._extractPresetBounds = function (preset) {
+    if (!preset || !Array.isArray(preset.bounds)) {
+      return null;
+    }
+    var b = preset.bounds;
+    // [[minLng, minLat], [maxLng, maxLat]]
+    if (b.length === 2 && Array.isArray(b[0]) && Array.isArray(b[1])) {
+      var lng1 = toFiniteNumber(b[0][0]);
+      var lat1 = toFiniteNumber(b[0][1]);
+      var lng2 = toFiniteNumber(b[1][0]);
+      var lat2 = toFiniteNumber(b[1][1]);
+      if (lng1 !== null && lat1 !== null && lng2 !== null && lat2 !== null) {
+        return [
+          [Math.min(lng1, lng2), Math.min(lat1, lat2)],
+          [Math.max(lng1, lng2), Math.max(lat1, lat2)]
+        ];
+      }
+    }
+    // [minLng, minLat, maxLng, maxLat]
+    if (b.length === 4) {
+      var fLng1 = toFiniteNumber(b[0]);
+      var fLat1 = toFiniteNumber(b[1]);
+      var fLng2 = toFiniteNumber(b[2]);
+      var fLat2 = toFiniteNumber(b[3]);
+      if (fLng1 !== null && fLat1 !== null && fLng2 !== null && fLat2 !== null) {
+        return [
+          [Math.min(fLng1, fLng2), Math.min(fLat1, fLat2)],
+          [Math.max(fLng1, fLng2), Math.max(fLat1, fLat2)]
+        ];
+      }
+    }
+    return null;
+  };
+
+  /**
+   * Smoothly move the map viewport to a smart area preset defined in `dayObj.mapPresets`.
+   * @param {string} presetId
+   * @param {{ duration?: number }} [options]
+   * @returns {boolean}
+   */
+  TripMapEngine.prototype.applyPreset = function (presetId, options) {
+    if (this._destroyed || this._fallbackActive || !this.map || !this.currentDay) {
+      return false;
+    }
+    var duration =
+      options && typeof options.duration === 'number'
+        ? options.duration
+        : PRESET_FIT_DURATION;
+
+    var presets = Array.isArray(this.currentDay.mapPresets)
+      ? this.currentDay.mapPresets
+      : [];
+    var preset = null;
+    for (var i = 0; i < presets.length; i++) {
+      if (presets[i] && presets[i].id === presetId) {
+        preset = presets[i];
+        break;
+      }
+    }
+
+    if (!preset) {
+      if (presetId === 'full') {
+        this.stopTour();
+        this._closePopup();
+        this.activePresetId = 'full';
+        this.activeStopId = null;
+        this.activeFoodId = null;
+        this._applyActiveMarkerClasses();
+        this._fitDayBounds(this.currentDay, duration);
+        return true;
+      }
+      return false;
+    }
+
+    this.stopTour();
+    this._closePopup();
+    this.activePresetId = preset.id;
+    this.activeStopId = null;
+    this.activeFoodId = null;
+    this._applyActiveMarkerClasses();
+
+    var swNe = this._extractPresetBounds(preset);
+    if (swNe) {
+      var bounds = new global.maplibregl.LngLatBounds(swNe[0], swNe[1]);
+      this.map.fitBounds(bounds, {
+        padding: DAY_FIT_PADDING,
+        maxZoom: typeof preset.maxZoom === 'number' ? preset.maxZoom : 15.8,
+        duration: duration,
+        essential: true
+      });
+      return true;
+    }
+
+    if (Array.isArray(preset.center) && preset.center.length >= 2) {
+      var cLng = toFiniteNumber(preset.center[0]);
+      var cLat = toFiniteNumber(preset.center[1]);
+      if (cLng !== null && cLat !== null) {
+        var moveFn = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
+        this.map[moveFn]({
+          center: [cLng, cLat],
+          zoom: typeof preset.zoom === 'number' ? preset.zoom : 13.8,
+          duration: duration,
+          essential: true
+        });
+        return true;
+      }
+    }
+
+    this._fitDayBounds(this.currentDay, duration);
+    return true;
+  };
+
+  TripMapEngine.prototype.getActivePresetId = function () {
+    return this.activePresetId;
   };
 
   /**
@@ -762,11 +944,13 @@
   };
 
   /**
-   * Fly smoothly to a stop in the current day, pulse-highlight its marker, and open its popup.
+   * Move smoothly to a stop in the current day and pulse-highlight its marker.
+   * Supports `{ openPopup: false, zoom }` for unobtrusive Scroll-Sync tracking.
    * @param {string} stopId
+   * @param {{ openPopup?: boolean, zoom?: number, duration?: number, force?: boolean, _fromTour?: boolean }} [opts]
    * @returns {boolean}
    */
-  TripMapEngine.prototype.focusStop = function (stopId, options) {
+  TripMapEngine.prototype.focusStop = function (stopId, opts) {
     if (this._destroyed || this._fallbackActive || !this.map || !this.currentDay) {
       return false;
     }
@@ -786,22 +970,61 @@
       return false;
     }
 
-    if (!(options && options._fromTour) && this.tourActive) {
+    var options = opts && typeof opts === 'object' ? opts : {};
+    var openPopup = options.openPopup !== false;
+    var fromTour = Boolean(options._fromTour);
+
+    if (!fromTour && this.tourActive) {
       this.stopTour();
+    }
+
+    // Avoid redundant camera nudges during Scroll-Sync when stop is already active
+    if (!openPopup && !options.force && this.activeStopId === target.id) {
+      return true;
     }
 
     this.activeStopId = target.id;
     this.activeFoodId = null;
     this._applyActiveMarkerClasses();
-    this._openStopPopup(target, lngLat);
 
-    this.map.flyTo({
-      center: lngLat,
-      zoom: 14.8,
-      speed: 1.2,
-      curve: 1.3,
-      essential: true
-    });
+    if (openPopup) {
+      this._openStopPopup(target, lngLat);
+      var clickZoom = typeof options.zoom === 'number' ? options.zoom : 14.8;
+      this.map.flyTo({
+        center: lngLat,
+        zoom: clickZoom,
+        speed: 1.2,
+        curve: 1.3,
+        essential: true
+      });
+    } else {
+      // Scroll-Sync mode: keep map unobstructed (close stale popup) and glide via easeTo
+      this._closePopup();
+      var syncZoom;
+      if (typeof options.zoom === 'number') {
+        syncZoom = options.zoom;
+      } else {
+        var curZoom =
+          typeof this.map.getZoom === 'function' ? this.map.getZoom() : 14.2;
+        if (curZoom < 13.6) {
+          syncZoom = 14.2;
+        } else if (curZoom > 15.2) {
+          syncZoom = 14.6;
+        } else {
+          syncZoom = curZoom;
+        }
+      }
+      var moveMethod = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
+      this.map[moveMethod]({
+        center: lngLat,
+        zoom: syncZoom,
+        duration:
+          typeof options.duration === 'number'
+            ? options.duration
+            : SCROLL_SYNC_DURATION,
+        essential: true
+      });
+    }
 
     return true;
   };
@@ -863,6 +1086,7 @@
     if (this.mode === 'overview') {
       this._fitOverviewBounds(this.overviewDayFilter);
     } else if (this.mode === 'day') {
+      this.activePresetId = null;
       this._fitDayBounds(this.currentDay);
     }
   };
@@ -1597,15 +1821,16 @@
    * Internal Bounds calculation
    * ------------------------------------------------------------------ */
 
-  TripMapEngine.prototype._fitPoints = function (points, padding, maxZoom) {
+  TripMapEngine.prototype._fitPoints = function (points, padding, maxZoom, duration) {
     if (!this.map || !Array.isArray(points) || points.length === 0) {
       return;
     }
+    var animDuration = typeof duration === 'number' ? duration : 700;
     if (points.length === 1) {
       this.map.flyTo({
         center: points[0],
         zoom: Math.min(maxZoom || 14.5, 14.5),
-        duration: 600,
+        duration: animDuration,
         essential: true
       });
       return;
@@ -1619,7 +1844,7 @@
     this.map.fitBounds(bounds, {
       padding: padding || DAY_FIT_PADDING,
       maxZoom: maxZoom || 15.5,
-      duration: 700,
+      duration: animDuration,
       essential: true
     });
   };
@@ -1662,7 +1887,7 @@
     this._fitPoints(targetPoints, OVERVIEW_FIT_PADDING, 14.5);
   };
 
-  TripMapEngine.prototype._fitDayBounds = function (dayObj) {
+  TripMapEngine.prototype._fitDayBounds = function (dayObj, duration) {
     if (!dayObj) {
       return;
     }
@@ -1686,7 +1911,7 @@
       }
     }
 
-    this._fitPoints(points, DAY_FIT_PADDING, 15.5);
+    this._fitPoints(points, DAY_FIT_PADDING, 15.5, duration);
   };
 
   // Export globally

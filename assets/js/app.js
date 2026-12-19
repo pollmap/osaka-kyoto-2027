@@ -7,11 +7,32 @@
 
   var DAY_DEFAULT_COLORS = ['#1C3557', '#1E5649', '#881337', '#4B5563'];
 
+  var DEFAULT_QUICK_RULES = [
+    {
+      tone: 'indigo',
+      title: '어린이 ICOCA 2장 (만 11세 · 만 9세)',
+      detail: '두 아이 모두 초등 어린이 반값 적용. 간사이공항 JR 창구에서 여권을 제시해 어린이용 2장을 발급합니다.'
+    },
+    {
+      tone: 'alert',
+      title: '현금 전용 사찰 입장권 준비',
+      detail: '청수사(6인 2,400엔)와 도다이지 대불전(6인 4,000엔)은 현금 결제만 가능하므로 사전에 엔화를 챙겨 두세요.'
+    },
+    {
+      tone: 'pine',
+      title: '귀국 시 위탁 전 사후면세 스캔',
+      detail: '2026.11 사후면세 제도 적용. 간사이공항 수하물 위탁 전에 세관 키오스크에서 여권과 면세 품목을 먼저 스캔합니다.'
+    }
+  ];
+
   var state = {
     data: null,
     foodsById: new Map(),
     activeDayId: 'day1',
     activeStopId: null,
+    activePresetId: null,
+    autoTrack: true,
+    scrollSyncLockUntil: 0,
     overviewFilter: 'all',
     overviewStyle: 'vector',
     dayStyle: 'vector',
@@ -33,6 +54,7 @@
 
   var overviewMap = null;
   var dayMap = null;
+  var stopScrollObserver = null;
 
   /* ========================================================================
    * Utility Helpers
@@ -84,6 +106,19 @@
       return '';
     }
     return 'tel:' + (hasPlus ? '+' : '') + digits;
+  }
+
+  function getGoogleMapsUrl(food) {
+    if (food && food.googleMapsUrl) {
+      return food.googleMapsUrl;
+    }
+    if (!food) {
+      return 'https://www.google.com/maps';
+    }
+    var query = [food.nameJa || food.name, food.area || food.city]
+      .filter(Boolean)
+      .join(' ');
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query);
   }
 
   function getDayColor(dayObj, idx) {
@@ -222,6 +257,11 @@
     return [String(val)];
   }
 
+  function lockScrollSync(ms) {
+    var nextUntil = Date.now() + (ms || 1000);
+    state.scrollSyncLockUntil = Math.max(state.scrollSyncLockUntil || 0, nextUntil);
+  }
+
   /* ========================================================================
    * Section 1: Navigation & Scroll Spy
    * ======================================================================== */
@@ -294,8 +334,99 @@
   }
 
   /* ========================================================================
-   * Section 2: Hero, Flights, 4-Day Summary & Overview Map
+   * Section 2: Hero, 10-Second Quick Summary, Flights & Overview Map
    * ======================================================================== */
+
+  function renderQuickSummary(meta, days) {
+    var timelineEl = document.getElementById('quickTimeline');
+    var rulesEl = document.getElementById('quickRules');
+    var qs = (meta && meta.quickSummary) || null;
+
+    if (timelineEl) {
+      var rows = [];
+      var qsDays = qs && (qs.days || qs.routes || qs.timeline);
+      if (Array.isArray(qsDays) && qsDays.length > 0) {
+        rows = qsDays.map(function (item, idx) {
+          var dayId = item.dayId || item.id || ('day' + (idx + 1));
+          var dayObj = getDayById(dayId);
+          return {
+            dayId: dayId,
+            badge: item.badge || item.dayLabel || (idx + 1) + '일차',
+            title: item.title || (dayObj ? dayObj.shortTitle : ''),
+            route: item.route || item.flow || item.summary || item.text || '',
+            color: getDayColor(dayObj, idx)
+          };
+        });
+      } else {
+        rows = days.map(function (day, idx) {
+          var stopNames = Array.isArray(day.stops)
+            ? day.stops.map(function (s) { return s.shortName || s.name; }).filter(Boolean)
+            : [];
+          return {
+            dayId: day.id,
+            badge: (day.dayNum ? day.dayNum + '일차' : formatDayShortLabel(day.id)),
+            title: day.shortTitle || day.title || '',
+            route: stopNames.length > 0 ? stopNames.join(' → ') : (day.summary || ''),
+            color: getDayColor(day, idx)
+          };
+        });
+      }
+
+      timelineEl.innerHTML = rows
+        .map(function (row) {
+          return (
+            '<button type="button" class="quick-day-row" data-jump-day="' + escapeHtml(row.dayId) + '">' +
+            '<span class="quick-day-badge"><span class="day-dot" style="background:' + escapeHtml(row.color) + '"></span>' + escapeHtml(row.badge) + '</span>' +
+            '<span class="quick-day-main">' +
+            '<span class="quick-day-title">' + escapeHtml(row.title) + '</span>' +
+            '<span class="quick-day-route">' + escapeHtml(row.route) + '</span>' +
+            '</span>' +
+            '<span class="quick-day-arrow">상세 보기 →</span>' +
+            '</button>'
+          );
+        })
+        .join('');
+
+      var jumpBtns = timelineEl.querySelectorAll('[data-jump-day]');
+      for (var j = 0; j < jumpBtns.length; j++) {
+        jumpBtns[j].addEventListener('click', function () {
+          selectDay(this.getAttribute('data-jump-day'), { scrollToItinerary: true });
+        });
+      }
+    }
+
+    if (rulesEl) {
+      var rawRules =
+        (qs && (qs.mustChecks || qs.checks || qs.rules || qs.essentials)) ||
+        DEFAULT_QUICK_RULES;
+      var normalizedRules = Array.isArray(rawRules) && rawRules.length > 0
+        ? rawRules.slice(0, 3)
+        : DEFAULT_QUICK_RULES;
+
+      rulesEl.innerHTML =
+        '<h3 class="quick-rules-title">출발 전 꼭 챙길 3가지</h3>' +
+        '<ol class="quick-rule-list">' +
+        normalizedRules
+          .map(function (rule, idx) {
+            var numStr = '0' + (idx + 1);
+            var title = typeof rule === 'string' ? rule : (rule.title || rule.label || '');
+            var detail = typeof rule === 'string' ? '' : (rule.detail || rule.text || rule.desc || '');
+            var tone = (rule && rule.tone) || (idx === 1 ? 'alert' : idx === 2 ? 'pine' : 'indigo');
+            var toneClass = tone === 'alert' || tone === 'cash' ? ' is-alert' : tone === 'pine' ? ' is-pine' : '';
+            return (
+              '<li class="quick-rule-item' + toneClass + '">' +
+              '<span class="quick-rule-num">' + escapeHtml(numStr) + '</span>' +
+              '<div class="quick-rule-body">' +
+              (title ? '<strong>' + escapeHtml(title) + '</strong>' : '') +
+              (detail ? '<p>' + escapeHtml(detail) + '</p>' : '') +
+              '</div>' +
+              '</li>'
+            );
+          })
+          .join('') +
+        '</ol>';
+    }
+  }
 
   function renderHeroAndOverview() {
     var data = state.data;
@@ -381,6 +512,9 @@
       }
     }
 
+    // 10-Second Quick Summary
+    renderQuickSummary(meta, days);
+
     // Flights strip
     var flightsEl = document.getElementById('flightsStrip');
     if (flightsEl) {
@@ -405,39 +539,6 @@
           .join('');
       } else {
         flightsEl.style.display = 'none';
-      }
-    }
-
-    // 4-Day Summary Strip
-    var stripEl = document.getElementById('daySummaryStrip');
-    if (stripEl && days.length > 0) {
-      stripEl.innerHTML = days
-        .map(function (day, idx) {
-          var color = getDayColor(day, idx);
-          var stopCount = Array.isArray(day.stops) ? day.stops.length : 0;
-          return (
-            '<button type="button" class="day-summary-card" data-jump-day="' + escapeHtml(day.id) + '">' +
-            '<div class="day-summary-top">' +
-            '<span class="day-chip"><span class="day-dot" style="background:' + escapeHtml(color) + '"></span>' + escapeHtml(day.dayNum ? day.dayNum + '일차' : formatDayShortLabel(day.id)) + '</span>' +
-            '<span class="day-date-text">' + escapeHtml(day.date || '') + '</span>' +
-            '</div>' +
-            '<h3 class="day-summary-title">' + escapeHtml(day.shortTitle || day.title || '') + '</h3>' +
-            '<p class="day-summary-desc">' + escapeHtml(day.summary || '') + '</p>' +
-            '<div class="day-summary-foot">' +
-            '<span>주요 스톱 ' + stopCount + '곳</span>' +
-            '<span>상세 동선 보기 →</span>' +
-            '</div>' +
-            '</button>'
-          );
-        })
-        .join('');
-
-      var jumpCards = stripEl.querySelectorAll('[data-jump-day]');
-      for (var j = 0; j < jumpCards.length; j++) {
-        jumpCards[j].addEventListener('click', function () {
-          var dayId = this.getAttribute('data-jump-day');
-          selectDay(dayId, { scrollToItinerary: true });
-        });
       }
     }
   }
@@ -530,8 +631,57 @@
     }
   }
 
+  function renderDayPresets(dayObj) {
+    var groupEl = document.getElementById('dayPresetGroup');
+    if (!groupEl) {
+      return;
+    }
+
+    var presets = (dayObj && Array.isArray(dayObj.mapPresets) && dayObj.mapPresets.length > 0)
+      ? dayObj.mapPresets
+      : [{ id: 'full', label: '전체 보기', default: true }];
+
+    var defaultPreset = presets[0];
+    for (var i = 0; i < presets.length; i++) {
+      if (presets[i] && presets[i].default) {
+        defaultPreset = presets[i];
+        break;
+      }
+    }
+    state.activePresetId = defaultPreset ? defaultPreset.id : null;
+
+    groupEl.innerHTML = presets
+      .map(function (pr) {
+        var isAct = pr.id === state.activePresetId;
+        return (
+          '<button type="button" class="preset-btn' + (isAct ? ' is-active' : '') + '" data-preset-id="' + escapeHtml(pr.id) + '">' +
+          escapeHtml(pr.label || pr.id) +
+          '</button>'
+        );
+      })
+      .join('');
+
+    var btns = groupEl.querySelectorAll('[data-preset-id]');
+    for (var b = 0; b < btns.length; b++) {
+      btns[b].addEventListener('click', function () {
+        var presetId = this.getAttribute('data-preset-id');
+        state.activePresetId = presetId;
+        for (var k = 0; k < btns.length; k++) {
+          btns[k].classList.toggle('is-active', btns[k] === this);
+        }
+        lockScrollSync(1300);
+        if (dayMap) {
+          if (typeof dayMap.applyPreset === 'function') {
+            dayMap.applyPreset(presetId);
+          } else {
+            dayMap.fitCurrent();
+          }
+        }
+      });
+    }
+  }
+
   function updateDayTabUI() {
-    var days = (state.data && Array.isArray(state.data.days)) ? state.data.days : [];
     var btns = document.querySelectorAll('#dayTabs [data-day-tab]');
     for (var i = 0; i < btns.length; i++) {
       var id = btns[i].getAttribute('data-day-tab');
@@ -556,6 +706,54 @@
     }
   }
 
+  function setupStopScrollSync() {
+    if (stopScrollObserver) {
+      stopScrollObserver.disconnect();
+      stopScrollObserver = null;
+    }
+
+    if (typeof global.IntersectionObserver !== 'function') {
+      return;
+    }
+
+    var cards = document.querySelectorAll('#dayStopsList [data-stop-card]');
+    if (!cards.length) {
+      return;
+    }
+
+    stopScrollObserver = new global.IntersectionObserver(
+      function (entries) {
+        if (!state.autoTrack || state.tourRunning || Date.now() < state.scrollSyncLockUntil) {
+          return;
+        }
+        var bestEntry = null;
+        for (var i = 0; i < entries.length; i++) {
+          if (entries[i].isIntersecting) {
+            if (!bestEntry || entries[i].intersectionRatio > bestEntry.intersectionRatio) {
+              bestEntry = entries[i];
+            }
+          }
+        }
+        if (!bestEntry) {
+          return;
+        }
+        var stopId = bestEntry.target.getAttribute('data-stop-card');
+        if (!stopId || stopId === state.activeStopId) {
+          return;
+        }
+        highlightStopCard(stopId, false);
+        if (dayMap) {
+          dayMap.focusStop(stopId, { openPopup: false });
+        }
+      },
+      { rootMargin: '-28% 0px -54% 0px', threshold: [0.05, 0.25] }
+    );
+
+    for (var c = 0; c < cards.length; c++) {
+      stopScrollObserver.observe(cards[c]);
+    }
+  }
+
   function renderDayStory(dayObj) {
     var headerSlot = document.getElementById('dayHeaderSlot');
     var alertsSlot = document.getElementById('dayAlertsSlot');
@@ -569,7 +767,7 @@
     var badges = Array.isArray(dayObj.badges) ? dayObj.badges : [];
 
     headerSlot.innerHTML =
-      '<div class="day-header-card">' +
+      '<div class="day-header-block">' +
       '<div class="day-header-meta">' +
       '<span class="day-header-pill"><span class="day-dot" style="background:' + escapeHtml(themeColor) + '"></span>' + escapeHtml((dayObj.dayNum ? dayObj.dayNum + '일차' : '') + (dayObj.date ? ' · ' + dayObj.date : '')) + '</span>' +
       '</div>' +
@@ -632,7 +830,7 @@
           '</div>';
       }
 
-      // Stop photos
+      // Stop real photos (rendered ONLY when photos exist)
       var photos = collectStopPhotos(stop);
       var galleryHtml = '';
       if (photos.length > 0) {
@@ -699,7 +897,7 @@
             '</ul>'
           : '';
 
-      // Nearby Foods
+      // Nearby Foods Chips (Map Jump + Google Maps Direct Link)
       var nearbyHtml = '';
       if (Array.isArray(stop.nearbyFoodIds) && stop.nearbyFoodIds.length > 0) {
         var resolvedFoods = [];
@@ -712,22 +910,21 @@
         if (resolvedFoods.length > 0) {
           nearbyHtml =
             '<div class="stop-nearby">' +
-            '<p class="stop-nearby-title">이 스톱 주변 추천 먹거리 · 간식 (클릭 시 지도 이동)</p>' +
+            '<p class="stop-nearby-title">이 스톱 주변 추천 먹거리 · 간식</p>' +
             '<div class="nearby-food-list">' +
             resolvedFoods
               .map(function (food) {
                 var isSnack = food.kind === 'snack';
                 var metaStr = [food.category, food.price].filter(Boolean).join(' · ');
+                var gmapUrl = getGoogleMapsUrl(food);
                 return (
-                  '<button type="button" class="nearby-food-btn" data-nearby-food="' + escapeHtml(food.id) + '">' +
-                  (food.img
-                    ? '<img class="nearby-food-thumb" src="' + escapeHtml(food.img) + '" alt="' + escapeHtml(food.name) + '" loading="lazy" />'
-                    : '') +
-                  '<span class="nearby-food-info">' +
+                  '<div class="nearby-food-chip">' +
+                  '<button type="button" class="nearby-food-main" data-nearby-food="' + escapeHtml(food.id) + '" title="지도에서 위치 보기">' +
                   '<span class="nearby-food-name"><span class="nearby-kind-dot' + (isSnack ? ' snack' : '') + '"></span>' + escapeHtml(food.name) + '</span>' +
                   '<span class="nearby-food-meta">' + escapeHtml(metaStr) + '</span>' +
-                  '</span>' +
-                  '</button>'
+                  '</button>' +
+                  '<a class="nearby-gmap-link" href="' + escapeHtml(gmapUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-prop="true" aria-label="' + escapeHtml(food.name) + ' 구글 지도 열기">구글 지도 ↗</a>' +
+                  '</div>'
                 );
               })
               .join('') +
@@ -763,6 +960,7 @@
 
     stopsList.innerHTML = streamHtml;
     bindStopStoryEvents(dayObj);
+    setupStopScrollSync();
   }
 
   function bindStopStoryEvents(dayObj) {
@@ -792,25 +990,34 @@
       });
     }
 
+    // Stop propagation on external Google Maps links inside stop cards
+    var extLinks = stopsList.querySelectorAll('[data-stop-prop="true"]');
+    for (var ex = 0; ex < extLinks.length; ex++) {
+      extLinks[ex].addEventListener('click', function (evt) {
+        evt.stopPropagation();
+      });
+    }
+
     // Nearby food buttons
     var nearbyBtns = stopsList.querySelectorAll('[data-nearby-food]');
     for (var nf = 0; nf < nearbyBtns.length; nf++) {
       nearbyBtns[nf].addEventListener('click', function (evt) {
         evt.stopPropagation();
-        var foodId = this.getAttribute('data-nearby-food');
-        focusFoodOnDayMap(foodId);
+        lockScrollSync(1200);
+        focusFoodOnDayMap(this.getAttribute('data-nearby-food'));
       });
     }
 
-    // Stop focus button & card click
+    // Stop card click -> open popup on direct click
     var cards = stopsList.querySelectorAll('[data-stop-card]');
     for (var c = 0; c < cards.length; c++) {
       cards[c].addEventListener('click', function () {
         var stopId = this.getAttribute('data-stop-card');
+        lockScrollSync(900);
         highlightStopCard(stopId, false);
         ensureMobileMapExpanded();
         if (dayMap) {
-          dayMap.focusStop(stopId);
+          dayMap.focusStop(stopId, { openPopup: true });
         }
       });
     }
@@ -823,6 +1030,7 @@
       var isMatch = cards[i].getAttribute('data-stop-card') === stopId;
       cards[i].classList.toggle('is-active', isMatch);
       if (isMatch && shouldScroll) {
+        lockScrollSync(900);
         cards[i].scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
@@ -860,6 +1068,16 @@
     }
   }
 
+  function syncAutoTrackButton() {
+    var btn = document.getElementById('autoTrackToggleBtn');
+    if (!btn) {
+      return;
+    }
+    btn.classList.toggle('is-track-on', state.autoTrack);
+    btn.setAttribute('aria-pressed', state.autoTrack ? 'true' : 'false');
+    btn.textContent = state.autoTrack ? '자동 추적 ON' : '자동 추적 OFF';
+  }
+
   function ensureMobileMapExpanded() {
     var pane = document.getElementById('dayMapPane');
     var toggleBtn = document.getElementById('mobileMapToggle');
@@ -888,11 +1106,13 @@
       dayMap.stopTour();
     }
     setTourUI(false);
+    lockScrollSync(1100);
 
     state.activeDayId = dayObj.id;
     state.activeStopId = null;
 
     updateDayTabUI();
+    renderDayPresets(dayObj);
     renderDayStory(dayObj);
 
     if (dayMap) {
@@ -913,6 +1133,7 @@
     if (!food) {
       return;
     }
+    lockScrollSync(2000);
     ensureMobileMapExpanded();
     if (dayMap) {
       dayMap.focusFood(foodId);
@@ -933,6 +1154,7 @@
       state.layerState.showMeals = true;
     }
     syncFoodLayerButtons();
+    lockScrollSync(2400);
 
     if (state.activeDayId !== targetDayId) {
       selectDay(targetDayId, { scrollToItinerary: true });
@@ -950,11 +1172,12 @@
     ensureMobileMapExpanded();
 
     setTimeout(function () {
+      lockScrollSync(2000);
       if (dayMap) {
         dayMap.resize();
         dayMap.focusFood(foodId);
       }
-    }, 320);
+    }, 340);
   }
 
   function initDayMap() {
@@ -974,7 +1197,7 @@
         highlightStopCard(stopId, true);
       },
       onFoodClick: function (_foodId) {
-        // Popup opens directly via map-engine
+        // Popup opens via map-engine
       },
       onTourStep: function (stopId, index, total) {
         var dayObj = getDayById(state.activeDayId);
@@ -995,7 +1218,7 @@
       }
     });
 
-    // Floating toolbar bindings
+    // Style toggle
     var styleBtns = document.querySelectorAll('#dayStyleGroup [data-day-style]');
     for (var s = 0; s < styleBtns.length; s++) {
       styleBtns[s].addEventListener('click', function () {
@@ -1032,6 +1255,14 @@
       });
     }
 
+    var autoTrackBtn = document.getElementById('autoTrackToggleBtn');
+    if (autoTrackBtn) {
+      autoTrackBtn.addEventListener('click', function () {
+        state.autoTrack = !state.autoTrack;
+        syncAutoTrackButton();
+      });
+    }
+
     var tourBtn = document.getElementById('tourToggleBtn');
     if (tourBtn) {
       tourBtn.addEventListener('click', function () {
@@ -1044,15 +1275,6 @@
         } else {
           setTourUI(true, '동선 안내 시작');
           dayMap.startTour();
-        }
-      });
-    }
-
-    var fitBtn = document.getElementById('dayFitBtn');
-    if (fitBtn) {
-      fitBtn.addEventListener('click', function () {
-        if (dayMap) {
-          dayMap.fitCurrent();
         }
       });
     }
@@ -1072,10 +1294,12 @@
         }
       });
     }
+
+    syncAutoTrackButton();
   }
 
   /* ========================================================================
-   * Section 4: Unified Dining, Sushi & Snacks Explorer (#dining)
+   * Section 4: Unified Dining Explorer (Featured Real Photos + Fast List)
    * ======================================================================== */
 
   function bindDiningFilters() {
@@ -1138,11 +1362,36 @@
     }
   }
 
+  function formatMenuStrings(menus) {
+    if (!Array.isArray(menus)) {
+      return [];
+    }
+    return menus
+      .slice(0, 4)
+      .map(function (m) {
+        if (typeof m === 'string') {
+          return m;
+        }
+        if (m && typeof m === 'object') {
+          return [m.name || m.label, m.price].filter(Boolean).join(' — ');
+        }
+        return '';
+      })
+      .filter(Boolean);
+  }
+
   function renderDiningGrid() {
+    var featuredSec = document.getElementById('diningFeaturedSection');
+    var featuredCountEl = document.getElementById('diningFeaturedCount');
     var gridEl = document.getElementById('diningGrid');
+    var listSec = document.getElementById('diningListSection');
+    var listCountEl = document.getElementById('diningListCount');
+    var listEl = document.getElementById('diningList');
+    var emptyEl = document.getElementById('diningEmptyState');
     var counterEl = document.getElementById('diningCounter');
     var resetBtn = document.getElementById('resetDiningFilters');
-    if (!gridEl) {
+
+    if (!gridEl || !listEl) {
       return;
     }
 
@@ -1164,13 +1413,7 @@
         return false;
       }
       if (f.query) {
-        var menusJoined = Array.isArray(item.menus)
-          ? item.menus
-              .map(function (m) {
-                return typeof m === 'string' ? m : (m && (m.name || m.label || '')) || '';
-              })
-              .join(' ')
-          : '';
+        var menusJoined = formatMenuStrings(item.menus).join(' ');
         var haystack = [
           item.name,
           item.nameJa,
@@ -1200,45 +1443,52 @@
     }
 
     if (filtered.length === 0) {
-      gridEl.innerHTML =
-        '<div class="empty-state">' +
-        '<strong>조건에 맞는 식당이나 간식이 없습니다.</strong>' +
-        '<p>도시나 분류 필터를 넓히거나 검색어를 지워 보세요.</p>' +
-        '</div>';
+      if (featuredSec) featuredSec.hidden = true;
+      if (listSec) listSec.hidden = true;
+      if (emptyEl) emptyEl.hidden = false;
       return;
     }
 
-    gridEl.innerHTML = filtered
+    if (emptyEl) emptyEl.hidden = true;
+
+    var withPhoto = [];
+    var withoutPhoto = [];
+    for (var i = 0; i < filtered.length; i++) {
+      if (filtered[i].img) {
+        withPhoto.push(filtered[i]);
+      } else {
+        withoutPhoto.push(filtered[i]);
+      }
+    }
+
+    // 1. Featured Real-Photo Cards
+    if (featuredSec) {
+      featuredSec.hidden = withPhoto.length === 0;
+    }
+    if (featuredCountEl) {
+      featuredCountEl.textContent = withPhoto.length + '곳 · 고유 매장 실사';
+    }
+
+    gridEl.innerHTML = withPhoto
       .map(function (food) {
         var cashOnly = isCashOnlyPayment(food.payment);
         var isSnack = food.kind === 'snack';
         var dayLabels = Array.isArray(food.dayIds)
           ? food.dayIds.map(formatDayShortLabel).join(' · ')
           : '';
-        var menus = Array.isArray(food.menus) ? food.menus : [];
+        var menuList = formatMenuStrings(food.menus);
         var menusHtml =
-          menus.length > 0
+          menuList.length > 0
             ? '<ul class="food-menus">' +
-              menus
-                .slice(0, 4)
-                .map(function (m) {
-                  if (typeof m === 'string') {
-                    return '<li>' + escapeHtml(m) + '</li>';
-                  }
-                  if (m && typeof m === 'object') {
-                    var line = [m.name || m.label, m.price].filter(Boolean).join(' — ');
-                    return '<li>' + escapeHtml(line) + '</li>';
-                  }
-                  return '';
-                })
-                .join('') +
+              menuList.map(function (line) { return '<li>' + escapeHtml(line) + '</li>'; }).join('') +
               '</ul>'
             : '';
+        var gmapUrl = getGoogleMapsUrl(food);
 
         return (
           '<article class="food-card">' +
           '<div class="food-media" data-food-photo="' + escapeHtml(food.id) + '" role="button" tabindex="0" aria-label="' + escapeHtml(food.name) + ' 사진 확대">' +
-          (food.img ? '<img src="' + escapeHtml(food.img) + '" alt="' + escapeHtml(food.name) + '" loading="lazy" />' : '') +
+          '<img src="' + escapeHtml(food.img) + '" alt="' + escapeHtml(food.name) + '" loading="lazy" />' +
           '<div class="food-media-badges">' +
           '<span class="food-city-pill">' + escapeHtml([food.city, food.area].filter(Boolean).join(' · ')) + '</span>' +
           (cashOnly ? '<span class="food-cash-pill">현금전용</span>' : '') +
@@ -1250,7 +1500,7 @@
           (dayLabels ? '<span class="food-days-text">' + escapeHtml(dayLabels) + '</span>' : '') +
           '</div>' +
           '<div class="food-title-group">' +
-          '<h3 class="food-name">' + escapeHtml(food.name || '') + '</h3>' +
+          '<h4 class="food-name">' + escapeHtml(food.name || '') + '</h4>' +
           (food.nameJa ? '<span class="food-name-ja">' + escapeHtml(food.nameJa) + '</span>' : '') +
           '</div>' +
           (food.price ? '<div class="food-price">' + escapeHtml(food.price) + '</div>' : '') +
@@ -1269,14 +1519,66 @@
           (food.reviewTip
             ? '<div class="food-review-box"><strong>솔직 리뷰 · 웨이팅 팁</strong>' + escapeHtml(food.reviewTip) + '</div>'
             : '') +
-          '<button type="button" class="food-map-btn" data-food-locate="' + escapeHtml(food.id) + '">일정 지도에서 위치 보기</button>' +
+          '<div class="food-actions-row">' +
+          '<button type="button" class="food-map-btn" data-food-locate="' + escapeHtml(food.id) + '">지도 위치 보기</button>' +
+          '<a class="food-gmap-btn" href="' + escapeHtml(gmapUrl) + '" target="_blank" rel="noopener noreferrer">구글 지도 ↗</a>' +
+          '</div>' +
           '</div>' +
           '</article>'
         );
       })
       .join('');
 
-    // Wire photo lightbox & locate button
+    // 2. Additional Verified Fast-Scan List (No Duplicate/Fake Images)
+    if (listSec) {
+      listSec.hidden = withoutPhoto.length === 0;
+    }
+    if (listCountEl) {
+      listCountEl.textContent = withoutPhoto.length + '곳 · 빠른 리스트 & 구글 지도 실사 링크';
+    }
+
+    listEl.innerHTML = withoutPhoto
+      .map(function (food) {
+        var cashOnly = isCashOnlyPayment(food.payment);
+        var isSnack = food.kind === 'snack';
+        var dayLabels = Array.isArray(food.dayIds)
+          ? food.dayIds.map(formatDayShortLabel).join(' · ')
+          : '';
+        var menuList = formatMenuStrings(food.menus);
+        var metaParts = [];
+        if (food.hours) metaParts.push('영업 ' + food.hours);
+        if (food.closedDays) metaParts.push('휴무 ' + food.closedDays);
+        if (food.payment) metaParts.push(food.payment);
+        if (food.seating6p) metaParts.push('6인: ' + food.seating6p);
+        var gmapUrl = getGoogleMapsUrl(food);
+
+        return (
+          '<article class="dining-list-row">' +
+          '<div class="dlist-identity">' +
+          '<div class="dlist-tags">' +
+          '<span class="food-cat-pill' + (isSnack ? ' is-snack' : '') + '">' + escapeHtml(food.category || (isSnack ? '간식·디저트' : '식당')) + '</span>' +
+          (cashOnly ? '<span class="food-cash-pill">현금전용</span>' : '') +
+          '</div>' +
+          '<span class="dlist-area">' + escapeHtml([food.city, food.area, dayLabels].filter(Boolean).join(' · ')) + '</span>' +
+          '<h4 class="dlist-name">' + escapeHtml(food.name || '') + '</h4>' +
+          (food.nameJa ? '<span class="dlist-ja">' + escapeHtml(food.nameJa) + '</span>' : '') +
+          (food.price ? '<span class="dlist-price">' + escapeHtml(food.price) + '</span>' : '') +
+          '</div>' +
+          '<div class="dlist-details">' +
+          (menuList.length > 0 ? '<p class="dlist-menus">' + escapeHtml(menuList.join(' · ')) + '</p>' : '') +
+          (metaParts.length > 0 ? '<div class="dlist-meta">' + escapeHtml(metaParts.join(' / ')) + '</div>' : '') +
+          (food.reviewTip ? '<p class="dlist-tip">' + escapeHtml(food.reviewTip) + '</p>' : '') +
+          '</div>' +
+          '<div class="dlist-actions">' +
+          '<button type="button" class="food-map-btn" data-food-locate="' + escapeHtml(food.id) + '">지도 보기</button>' +
+          '<a class="food-gmap-btn" href="' + escapeHtml(gmapUrl) + '" target="_blank" rel="noopener noreferrer">구글 지도 사진·리뷰 ↗</a>' +
+          '</div>' +
+          '</article>'
+        );
+      })
+      .join('');
+
+    // Wire photo lightbox (only for real-photo cards)
     var mediaEls = gridEl.querySelectorAll('[data-food-photo]');
     for (var mi = 0; mi < mediaEls.length; mi++) {
       (function (el) {
@@ -1299,12 +1601,15 @@
       })(mediaEls[mi]);
     }
 
-    var locateBtns = gridEl.querySelectorAll('[data-food-locate]');
-    for (var li = 0; li < locateBtns.length; li++) {
-      locateBtns[li].addEventListener('click', function () {
-        var foodId = this.getAttribute('data-food-locate');
-        jumpToFoodOnItineraryMap(foodId);
-      });
+    // Wire all locate buttons across both featured grid and fast-scan list
+    var diningSection = document.getElementById('dining');
+    if (diningSection) {
+      var locateBtns = diningSection.querySelectorAll('[data-food-locate]');
+      for (var li = 0; li < locateBtns.length; li++) {
+        locateBtns[li].addEventListener('click', function () {
+          jumpToFoodOnItineraryMap(this.getAttribute('data-food-locate'));
+        });
+      }
     }
   }
 
@@ -1509,7 +1814,7 @@
               ? '<ul class="guide-bullet-list">' + pass.items.map(renderTextOrObjectListItem).join('') + '</ul>'
               : '') +
             (pass.qrRule
-              ? '<div class="day-alert-banner" style="margin-top:14px"><span class="day-alert-label">QRtto 1분 갱신 · 스크린샷 불가</span><p style="margin:0;font-size:14px;color:#4C1022">' + escapeHtml(pass.qrRule) + '</p></div>'
+              ? '<div class="day-alert-banner" style="margin-top:14px"><span class="day-alert-label">QRtto 1분 갱신 · 스크린샷 불가</span><p style="margin:0;font-size:14.5px;color:#4C1022">' + escapeHtml(pass.qrRule) + '</p></div>'
               : '') +
             '</article>'
           : '') +
