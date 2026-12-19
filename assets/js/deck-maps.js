@@ -3,8 +3,8 @@
  * for the 2027 Osaka · Kyoto · Nara 16:9 presentation slide deck.
  *
  * Guarantees:
- *   - Exactly 1 TripMapEngine / MapLibre WebGL context across the entire 26-slide deck.
- *   - Clean reparenting between .deck-map-slot (map slides) and #deckMapParking (760x560 offscreen).
+ *   - Exactly 1 TripMapEngine / MapLibre WebGL context across the entire 29-slide deck.
+ *   - Clean reparenting between .deck-map-slot (map slides) and #deckMapParking (780x570 offscreen).
  *   - Never calls fitCurrent() after renderDay() so defaultPreset framing is preserved.
  *   - Resolves Day 4 A/B choice identically to app.js getResolvedDayObj() for both
  *     d4-morning-ab and d4-hotel-pickup (returnTracks and transitFromPrev.line).
