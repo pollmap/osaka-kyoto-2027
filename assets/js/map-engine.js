@@ -43,15 +43,27 @@
 
   var DEFAULT_CENTER = [135.5023, 34.6851]; // Osaka Hommachi
   var DEFAULT_ZOOM = 10.6;
-  var DAY_FIT_PADDING = { top: 76, bottom: 36, left: 36, right: 36 };
-  var LEG_FIT_PADDING = { top: 82, bottom: 32, left: 36, right: 36 };
-  var OVERVIEW_FIT_PADDING = { top: 64, bottom: 44, left: 40, right: 40 };
-  var DINING_FIT_PADDING = { top: 72, bottom: 36, left: 36, right: 36 };
+  var PC_DAY_FIT_PADDING = { top: 84, bottom: 168, left: 56, right: 88 };
+  var PC_LEG_FIT_PADDING = { top: 96, bottom: 196, left: 72, right: 96 };
+  var OVERVIEW_FIT_PADDING = { top: 72, bottom: 64, left: 44, right: 44 };
+  var DINING_FIT_PADDING = { top: 78, bottom: 64, left: 44, right: 44 };
+
+  var OVERVIEW_PIN_OFFSETS = {
+    'pin-umeda': [-10, -20],
+    'pin-hotel': [-14, -14],
+    'pin-castle': [14, -16],
+    'pin-namba': [-12, -12],
+    'pin-harukas': [12, -10],
+    'pin-kyoto': [-12, -14],
+    'pin-fushimi': [10, -10],
+    'pin-kiyomizu': [14, -18]
+  };
 
   var TOUR_INTERVAL_MS = 3200;
   var BEACON_DURATION_MS = 1100;
   var BEACON_HOLD_MS = 260;
   var ZOOM_LABEL_THRESHOLD = 12.2;
+  var OVERVIEW_LABEL_THRESHOLD = 11.4;
   var PRESET_FIT_DURATION = 650;
   var LEG_FIT_DURATION = 650;
   var EASE_FOCUS_DURATION = 580;
@@ -269,7 +281,123 @@
     return pts;
   }
 
-  function extractActiveLegCoords(startPt, endPt, dayTracks, preferredMode) {
+  function closestVertexIndexWithBias(coords, target, minIdx) {
+    var bestIdx = 0;
+    var bestDist = Infinity;
+    for (var i = 0; i < coords.length; i++) {
+      var d = distMeters(coords[i], target);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (typeof minIdx === 'number' && minIdx > 0) {
+      for (var j = minIdx; j < coords.length; j++) {
+        var dj = distMeters(coords[j], target);
+        if (dj <= bestDist + 35) {
+          return { index: j, dist: dj };
+        }
+      }
+    }
+    return { index: bestIdx, dist: bestDist };
+  }
+
+  function findClosestTrackJunction(coordsA, coordsB, minIdxA) {
+    var bestA = 0;
+    var bestB = 0;
+    var bestDist = Infinity;
+    for (var i = 0; i < coordsA.length; i++) {
+      for (var j = 0; j < coordsB.length; j++) {
+        var d = distMeters(coordsA[i], coordsB[j]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestA = i;
+          bestB = j;
+        }
+      }
+    }
+    if (typeof minIdxA === 'number' && minIdxA > 0) {
+      for (var ai = minIdxA; ai < coordsA.length; ai++) {
+        for (var bj = 0; bj < coordsB.length; bj++) {
+          var da = distMeters(coordsA[ai], coordsB[bj]);
+          if (da <= bestDist + 35) {
+            return { indexA: ai, indexB: bj, dist: da };
+          }
+        }
+      }
+    }
+    return { indexA: bestA, indexB: bestB, dist: bestDist };
+  }
+
+  function stitchOrderedTracks(startPt, endPt, validTracks) {
+    if (!Array.isArray(validTracks) || validTracks.length < 2) {
+      return null;
+    }
+    var n = validTracks.length;
+    var entryIndices = new Array(n);
+    var exitIndices = new Array(n);
+
+    var startSnap = closestVertexIndex(validTracks[0].coords, startPt);
+    if (startSnap.dist > 2800) {
+      return null;
+    }
+    entryIndices[0] = startSnap.index;
+
+    for (var k = 0; k < n - 1; k++) {
+      var minExit = k === 0 ? entryIndices[0] : entryIndices[k];
+      var junc = findClosestTrackJunction(
+        validTracks[k].coords,
+        validTracks[k + 1].coords,
+        minExit
+      );
+      if (junc.dist > 2200) {
+        return null;
+      }
+      exitIndices[k] = junc.indexA;
+      entryIndices[k + 1] = junc.indexB;
+    }
+
+    var endSnap = closestVertexIndexWithBias(
+      validTracks[n - 1].coords,
+      endPt,
+      entryIndices[n - 1]
+    );
+    if (endSnap.dist > 2800) {
+      return null;
+    }
+    exitIndices[n - 1] = endSnap.index;
+
+    var stitched = [];
+    function appendCoord(pt) {
+      if (
+        stitched.length === 0 ||
+        distMeters(stitched[stitched.length - 1], pt) > 4
+      ) {
+        stitched.push(pt);
+      }
+    }
+
+    if (distMeters(startPt, validTracks[0].coords[entryIndices[0]]) > 35) {
+      appendCoord(startPt);
+    }
+
+    for (var t = 0; t < n; t++) {
+      var seg = slicePolyline(validTracks[t].coords, entryIndices[t], exitIndices[t]);
+      for (var p = 0; p < seg.length; p++) {
+        appendCoord(seg[p]);
+      }
+    }
+
+    if (
+      distMeters(validTracks[n - 1].coords[exitIndices[n - 1]], endPt) > 35
+    ) {
+      appendCoord(endPt);
+    }
+
+    return stitched.length >= 2 ? stitched : null;
+  }
+
+  function extractActiveLegCoords(startPt, endPt, dayTracks, preferredMode, hasExplicitOrder) {
     var validTracks = [];
     if (Array.isArray(dayTracks)) {
       for (var i = 0; i < dayTracks.length; i++) {
@@ -287,14 +415,22 @@
       return buildSmoothArcCoords(startPt, endPt);
     }
 
-    // 1. Check direct single-track match first (handles loops like Nara walk & single lines cleanly)
+    // 0. Explicit ordered legTracks multi-segment stitching (prevents skipping walk transfers or diagonal shortcuts)
+    if (hasExplicitOrder && validTracks.length >= 2) {
+      var orderedCoords = stitchOrderedTracks(startPt, endPt, validTracks);
+      if (orderedCoords && orderedCoords.length >= 2) {
+        return orderedCoords;
+      }
+    }
+
+    // 1. Check direct single-track match first (650m threshold avoids false matches across transfer legs)
     var bestSingle = null;
     var bestSingleScore = Infinity;
     for (var t = 0; t < validTracks.length; t++) {
       var tr = validTracks[t];
       var nearStart = closestVertexIndex(tr.coords, startPt);
-      var nearEnd = closestVertexIndex(tr.coords, endPt);
-      if (nearStart.dist <= 1200 && nearEnd.dist <= 1200 && nearStart.index !== nearEnd.index) {
+      var nearEnd = closestVertexIndexWithBias(tr.coords, endPt, nearStart.index);
+      if (nearStart.dist <= 650 && nearEnd.dist <= 650 && nearStart.index !== nearEnd.index) {
         var modePenalty = preferredMode && tr.mode !== preferredMode ? 500 : 0;
         var score = nearStart.dist + nearEnd.dist + modePenalty;
         if (score < bestSingleScore) {
@@ -790,9 +926,139 @@
     this._resizeObserver = null;
     this._resizeRaf = null;
     this._hasShownInitialStyleError = false;
+    this._lastMobileState = this._isMobileViewport();
+    this._userToggledAttrib = false;
+    this._attribObservers = [];
 
     this._initMap();
   }
+
+  TripMapEngine.prototype._isMobileViewport = function () {
+    return typeof global.innerWidth === 'number' && global.innerWidth <= 1023;
+  };
+
+  TripMapEngine.prototype._resetMapPadding = function () {
+    if (this.map && typeof this.map.setPadding === 'function') {
+      this.map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+    }
+  };
+
+  TripMapEngine.prototype._getFitPadding = function (kind) {
+    var isMobile = this._isMobileViewport();
+    if (!isMobile) {
+      if (kind === 'leg') return PC_LEG_FIT_PADDING;
+      if (kind === 'overview') return OVERVIEW_FIT_PADDING;
+      if (kind === 'dining') return DINING_FIT_PADDING;
+      return PC_DAY_FIT_PADDING;
+    }
+
+    var mapRect = this.container ? this.container.getBoundingClientRect() : null;
+    var mapH = mapRect && mapRect.height > 0 ? mapRect.height : 338;
+
+    var maxOverlayBottom = 0;
+    if (mapRect && typeof document !== 'undefined') {
+      var stageRoot = this.container.parentElement || document;
+      var selectors = ['#mapTopStack', '#navHud', '#mapPresetOverlay'];
+      for (var i = 0; i < selectors.length; i++) {
+        var el = stageRoot.querySelector(selectors[i]);
+        if (el && !el.hidden) {
+          var rect = el.getBoundingClientRect();
+          if (rect.height > 0) {
+            maxOverlayBottom = Math.max(maxOverlayBottom, rect.bottom - mapRect.top);
+          }
+        }
+      }
+    }
+
+    var topCap = Math.max(108, Math.round(mapH * 0.43));
+    var rawTop = maxOverlayBottom > 0 ? Math.round(maxOverlayBottom + 22) : 108;
+    var topPx = Math.min(topCap, Math.max(108, rawTop));
+
+    var bottomPx = kind === 'leg' ? 114 : 104;
+    if (kind === 'overview' || kind === 'dining') {
+      topPx = Math.min(topPx, 78);
+      bottomPx = 96;
+    }
+
+    if (topPx + bottomPx > mapH - 76) {
+      var avail = Math.max(40, Math.round(mapH - 76));
+      topPx = Math.min(topPx, Math.round(avail * 0.56));
+      bottomPx = Math.max(40, avail - topPx);
+    }
+
+    if (kind === 'leg') {
+      return { top: topPx, bottom: bottomPx, left: 64, right: 90 };
+    }
+    if (kind === 'overview') {
+      return { top: topPx, bottom: bottomPx, left: 40, right: 44 };
+    }
+    if (kind === 'dining') {
+      return { top: topPx, bottom: bottomPx, left: 40, right: 44 };
+    }
+    return { top: topPx, bottom: bottomPx, left: 60, right: 86 };
+  };
+
+  TripMapEngine.prototype._attachAttributionGuards = function () {
+    if (!this.container || this._destroyed) {
+      return;
+    }
+    var self = this;
+    var attribEls = this.container.querySelectorAll('.maplibregl-ctrl-attrib');
+    for (var i = 0; i < attribEls.length; i++) {
+      (function (attribEl) {
+        if (attribEl.getAttribute('data-tmap-attrib-bound') === '1') {
+          return;
+        }
+        attribEl.setAttribute('data-tmap-attrib-bound', '1');
+
+        var btn = attribEl.querySelector('.maplibregl-ctrl-attrib-button');
+        if (btn) {
+          btn.addEventListener('click', function () {
+            self._userToggledAttrib = true;
+          });
+        }
+
+        if (typeof global.MutationObserver === 'function') {
+          try {
+            var obs = new global.MutationObserver(function () {
+              if (self._destroyed || !self._isMobileViewport() || self._userToggledAttrib) {
+                return;
+              }
+              if (
+                attribEl.classList.contains('maplibregl-compact-show') ||
+                attribEl.hasAttribute('open')
+              ) {
+                attribEl.classList.remove('maplibregl-compact-show');
+                attribEl.removeAttribute('open');
+              }
+            });
+            obs.observe(attribEl, {
+              attributes: true,
+              attributeFilter: ['class', 'open']
+            });
+            self._attribObservers.push(obs);
+          } catch (_obsErr) {
+            // Ignore MutationObserver errors
+          }
+        }
+      })(attribEls[i]);
+    }
+  };
+
+  TripMapEngine.prototype.setAttributionCompactMobile = function () {
+    if (!this.container || this._destroyed) {
+      return;
+    }
+    this._attachAttributionGuards();
+    if (!this._isMobileViewport() || this._userToggledAttrib) {
+      return;
+    }
+    var attribEls = this.container.querySelectorAll('.maplibregl-ctrl-attrib');
+    for (var i = 0; i < attribEls.length; i++) {
+      attribEls[i].classList.remove('maplibregl-compact-show');
+      attribEls[i].removeAttribute('open');
+    }
+  };
 
   TripMapEngine.prototype._initMap = function () {
     if (!this.container) {
@@ -843,7 +1109,7 @@
     try {
       this.map.addControl(
         new global.maplibregl.NavigationControl({
-          showCompass: true,
+          showCompass: !this._isMobileViewport(),
           showZoom: true,
           visualizePitch: false
         }),
@@ -860,6 +1126,8 @@
       // Non-critical control setup
     }
 
+    this.setAttributionCompactMobile();
+
     var self = this;
 
     this.map.on('style.load', function () {
@@ -871,7 +1139,16 @@
       self._clearStatusBanner();
       self._restoreSceneAfterStyleLoad();
       self._syncZoomClass();
+      self.setAttributionCompactMobile();
     });
+
+    var keepAttribCompact = function () {
+      if (!self._destroyed) {
+        self.setAttributionCompactMobile();
+      }
+    };
+    this.map.on('sourcedata', keepAttribCompact);
+    this.map.on('idle', keepAttribCompact);
 
     var syncZoom = function () {
       if (!self._destroyed) {
@@ -1012,7 +1289,8 @@
     }
     try {
       var zoom = typeof this.map.getZoom === 'function' ? this.map.getZoom() : DEFAULT_ZOOM;
-      this.container.classList.toggle('is-zoomed-out', zoom < ZOOM_LABEL_THRESHOLD);
+      var threshold = this.mode === 'overview' ? OVERVIEW_LABEL_THRESHOLD : ZOOM_LABEL_THRESHOLD;
+      this.container.classList.toggle('is-zoomed-out', zoom < threshold);
     } catch (_err) {
       // Ignore transient zoom read errors
     }
@@ -1125,14 +1403,16 @@
     this._syncActiveLegLayers();
     this._syncBeaconLayer();
     this._renderOverviewMarkers();
+    this._resetMapPadding();
     this._fitOverviewBounds(this.overviewDayFilter);
+    this._syncZoomClass();
   };
 
   /**
    * Render a single day's complete round-trip routes, numbered stop pins, and optional food pins.
-   * Automatically frames the day's default preset when available.
+   * Automatically frames the day's default preset unless `opts.skipFit === true`.
    */
-  TripMapEngine.prototype.renderDay = function (dayObj, allFoods, layerState) {
+  TripMapEngine.prototype.renderDay = function (dayObj, allFoods, layerState, opts) {
     this.stopTour();
     this._stopBeaconAnimation();
     this._closePopup();
@@ -1154,12 +1434,18 @@
       return;
     }
 
+    this._resetMapPadding();
     this._clearAllMarkers();
     this._syncTrackLayers();
     this._syncActiveLegLayers();
     this._syncBeaconLayer();
     this._renderStopMarkers();
     this._syncFoodMarkers();
+    this._syncZoomClass();
+
+    if (opts && opts.skipFit === true) {
+      return;
+    }
 
     var defaultPreset = this._findDefaultPreset(this.currentDay);
     if (defaultPreset) {
@@ -1228,11 +1514,40 @@
         target.transitFromPrev && target.transitFromPrev.mode === 'walk'
           ? 'walk'
           : 'rail';
+
+      var tracksForLeg = this.currentDay.tracks;
+      var hasExplicitOrder = false;
+      if (
+        Array.isArray(target.legTracks) &&
+        target.legTracks.length > 0 &&
+        Array.isArray(this.currentDay.tracks)
+      ) {
+        var trackById = new Map();
+        for (var ti = 0; ti < this.currentDay.tracks.length; ti++) {
+          var dt = this.currentDay.tracks[ti];
+          if (dt && dt.id) {
+            trackById.set(dt.id, dt);
+          }
+        }
+        var subset = [];
+        for (var li = 0; li < target.legTracks.length; li++) {
+          var found = trackById.get(target.legTracks[li]);
+          if (found) {
+            subset.push(found);
+          }
+        }
+        if (subset.length > 0) {
+          tracksForLeg = subset;
+          hasExplicitOrder = true;
+        }
+      }
+
       var legCoords = extractActiveLegCoords(
         prevLngLat,
         targetLngLat,
-        this.currentDay.tracks,
-        legMode
+        tracksForLeg,
+        legMode,
+        hasExplicitOrder
       );
 
       this.activeLeg = {
@@ -1251,18 +1566,23 @@
         for (var c = 0; c < legCoords.length; c++) {
           bounds.extend(legCoords[c]);
         }
+        this._resetMapPadding();
         this.map.fitBounds(bounds, {
-          padding: LEG_FIT_PADDING,
+          padding: this._getFitPadding('leg'),
           maxZoom: typeof options.maxZoom === 'number' ? options.maxZoom : 15.2,
           duration:
             typeof options.duration === 'number' ? options.duration : LEG_FIT_DURATION,
           essential: true
         });
       } else {
+        this._resetMapPadding();
+        var legPad = this._getFitPadding('leg');
+        var yOffset = Math.max(-24, Math.min(24, Math.round((legPad.top - legPad.bottom) / 2)));
         var moveMethod = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
         this.map[moveMethod]({
           center: targetLngLat,
           zoom: typeof options.zoom === 'number' ? options.zoom : 14.8,
+          offset: [0, yOffset],
           duration:
             typeof options.duration === 'number' ? options.duration : EASE_FOCUS_DURATION,
           essential: true
@@ -1281,14 +1601,21 @@
       this._syncActiveLegLayers();
       this._syncBeaconLayer();
 
-      var startMove = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
-      this.map[startMove]({
-        center: targetLngLat,
-        zoom: typeof options.zoom === 'number' ? options.zoom : 14.8,
-        duration:
-          typeof options.duration === 'number' ? options.duration : EASE_FOCUS_DURATION,
-        essential: true
-      });
+      if (options.preserveBounds !== true) {
+        this._resetMapPadding();
+        var startPad = this._getFitPadding('leg');
+        var startYOffset = Math.max(-24, Math.min(24, Math.round((startPad.top - startPad.bottom) / 2)));
+        var defaultStartZoom = target.id === 'd1-kix' ? 13.4 : 14.5;
+        var startMove = typeof this.map.easeTo === 'function' ? 'easeTo' : 'flyTo';
+        this.map[startMove]({
+          center: targetLngLat,
+          zoom: typeof options.zoom === 'number' ? options.zoom : defaultStartZoom,
+          offset: [0, startYOffset],
+          duration:
+            typeof options.duration === 'number' ? options.duration : EASE_FOCUS_DURATION,
+          essential: true
+        });
+      }
     }
 
     if (openPopup) {
@@ -1349,7 +1676,9 @@
     this._syncActiveLegLayers();
     this._syncBeaconLayer();
     this._renderDiningMarkers();
+    this._resetMapPadding();
     this._fitDiningBounds(this.diningFoods);
+    this._syncZoomClass();
   };
 
   TripMapEngine.prototype._findDefaultPreset = function (dayObj) {
@@ -1453,9 +1782,10 @@
 
     var swNe = this._extractPresetBounds(preset);
     if (swNe) {
+      this._resetMapPadding();
       var bounds = new global.maplibregl.LngLatBounds(swNe[0], swNe[1]);
       this.map.fitBounds(bounds, {
-        padding: DAY_FIT_PADDING,
+        padding: this._getFitPadding('day'),
         maxZoom: typeof preset.maxZoom === 'number' ? preset.maxZoom : 15.8,
         duration: duration,
         essential: true
@@ -1562,8 +1892,15 @@
     this.activeFoodId = food.id;
     this.activeStopId = null;
     this._applyActiveMarkerClasses();
-    this._openFoodPopup(food, lngLat);
 
+    var isMobileDining = this._isMobileViewport() && this.mode === 'dining';
+    if (isMobileDining) {
+      this._closePopup();
+    } else {
+      this._openFoodPopup(food, lngLat);
+    }
+
+    this._resetMapPadding();
     this.map.flyTo({
       center: lngLat,
       zoom: 15.8,
@@ -1693,6 +2030,14 @@
     }
     try {
       this.map.resize();
+      var nowMobile = this._isMobileViewport();
+      if (nowMobile && !this._lastMobileState) {
+        this._userToggledAttrib = false;
+      }
+      if (nowMobile) {
+        this.setAttributionCompactMobile();
+      }
+      this._lastMobileState = nowMobile;
     } catch (_err) {
       // Ignore transient resize errors if container is temporarily hidden
     }
@@ -1711,6 +2056,17 @@
     this._closePopup();
     this._clearAllMarkers();
     this._clearStatusBanner();
+
+    if (Array.isArray(this._attribObservers)) {
+      for (var ao = 0; ao < this._attribObservers.length; ao++) {
+        try {
+          this._attribObservers[ao].disconnect();
+        } catch (_aoErr) {
+          // Ignore
+        }
+      }
+      this._attribObservers = [];
+    }
 
     if (this._resizeRaf && typeof global.cancelAnimationFrame === 'function') {
       global.cancelAnimationFrame(this._resizeRaf);
@@ -2354,10 +2710,11 @@
           }
         });
 
+        var pinOffset = OVERVIEW_PIN_OFFSETS[pin.id] || [0, -15];
         var marker = new global.maplibregl.Marker({
           element: el,
           anchor: 'top',
-          offset: [0, -15]
+          offset: pinOffset
         })
           .setLngLat(lngLat)
           .addTo(self.map);
@@ -2375,6 +2732,35 @@
     var stops = this.currentDay.stops;
     var dayId = this.currentDay.id || null;
     var themeColor = getDayColor(dayId, this.currentDay.themeColor);
+
+    // Pre-compute deterministic horizontal separation for stops within 25m (e.g., Honmachi Hotel start & return)
+    var stopOffsets = new Array(stops.length);
+    for (var si = 0; si < stops.length; si++) {
+      var ptA = extractLngLat(stops[si]);
+      if (!ptA) {
+        stopOffsets[si] = [0, -15];
+        continue;
+      }
+      var peers = [];
+      for (var sj = 0; sj < stops.length; sj++) {
+        var ptB = extractLngLat(stops[sj]);
+        if (ptB && distMeters(ptA, ptB) <= 25) {
+          peers.push(sj);
+        }
+      }
+      if (peers.length >= 2) {
+        var posInCluster = peers.indexOf(si);
+        if (posInCluster === 0) {
+          stopOffsets[si] = [-22, -15];
+        } else if (posInCluster === 1) {
+          stopOffsets[si] = [22, -15];
+        } else {
+          stopOffsets[si] = [0, -28];
+        }
+      } else {
+        stopOffsets[si] = [0, -15];
+      }
+    }
 
     for (var i = 0; i < stops.length; i++) {
       (function (stop, idx) {
@@ -2435,7 +2821,7 @@
         var marker = new global.maplibregl.Marker({
           element: el,
           anchor: 'top',
-          offset: [0, -15]
+          offset: stopOffsets[idx] || [0, -15]
         })
           .setLngLat(lngLat)
           .addTo(self.map);
@@ -2538,7 +2924,11 @@
       self.activeFoodId = food.id;
       self.activeStopId = null;
       self._applyActiveMarkerClasses();
-      self._openFoodPopup(food, lngLat);
+      if (self._isMobileViewport() && self.mode === 'dining') {
+        self._closePopup();
+      } else {
+        self._openFoodPopup(food, lngLat);
+      }
       if (self.callbacks.onFoodClick) {
         self.callbacks.onFoodClick(food.id);
       }
@@ -2630,12 +3020,23 @@
       offset: 20,
       closeButton: true,
       closeOnClick: true,
+      focusAfterOpen: false,
       maxWidth: '290px',
-      className: 'tmap-popup'
+      className: 'tmap-popup-shell'
     })
       .setLngLat(lngLat)
       .setHTML(html)
       .addTo(this.map);
+
+    if (this.activePopup && typeof this.activePopup.getElement === 'function') {
+      var popEl = this.activePopup.getElement();
+      if (popEl) {
+        var innerPopup = popEl.querySelector('.tmap-popup');
+        if (innerPopup) {
+          innerPopup.scrollTop = 0;
+        }
+      }
+    }
   };
 
   TripMapEngine.prototype._openStopPopup = function (stop, lngLat) {
@@ -2687,8 +3088,9 @@
       bounds.extend(points[i]);
     }
 
+    this._resetMapPadding();
     this.map.fitBounds(bounds, {
-      padding: padding || DAY_FIT_PADDING,
+      padding: padding || this._getFitPadding('day'),
       maxZoom: maxZoom || 15.4,
       duration: animDuration,
       essential: true
@@ -2730,7 +3132,7 @@
     }
 
     var targetPoints = matchedPoints.length > 0 ? matchedPoints : allPoints;
-    this._fitPoints(targetPoints, OVERVIEW_FIT_PADDING, 14.5, 650);
+    this._fitPoints(targetPoints, this._getFitPadding('overview'), 14.5, 650);
   };
 
   TripMapEngine.prototype._fitDayBounds = function (dayObj, duration) {
@@ -2757,7 +3159,7 @@
       }
     }
 
-    this._fitPoints(points, DAY_FIT_PADDING, 15.5, duration);
+    this._fitPoints(points, this._getFitPadding('day'), 15.5, duration);
   };
 
   TripMapEngine.prototype._fitDiningBounds = function (foods) {
@@ -2771,7 +3173,7 @@
         points.push(pt);
       }
     }
-    this._fitPoints(points, DINING_FIT_PADDING, 15.2, 650);
+    this._fitPoints(points, this._getFitPadding('dining'), 15.2, 650);
   };
 
   // Export globally

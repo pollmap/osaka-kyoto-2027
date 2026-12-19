@@ -69,7 +69,8 @@
     activeStopIndex: 0,
     viewMode: 'detail',        // 'detail' | 'timeline'
     mobileDiningMode: 'list',  // 'list' | 'map'
-    mapHeight: 'mid',          // 'tall' | 'mid' | 'compact'
+    mapHeight: 'mid',          // 'tall' | 'mid'
+    day4Choice: 'A',           // 'A' | 'B'
     styleMode: 'vector',       // 'vector' | 'satellite'
     layerState: { showMeals: false, showSnacks: false },
     activePresetId: null,
@@ -155,6 +156,128 @@
       if (state.data.days[i].id === dayId) return state.data.days[i];
     }
     return null;
+  }
+
+  function getResolvedDayObj(dayObj) {
+    if (!dayObj || dayObj.id !== 'day4' || !Array.isArray(dayObj.stops)) {
+      return dayObj;
+    }
+    var choice = state.day4Choice === 'B' ? 'B' : 'A';
+    var morningStop = null;
+    for (var i = 0; i < dayObj.stops.length; i++) {
+      if (dayObj.stops[i] && dayObj.stops[i].id === 'd4-morning-ab') {
+        morningStop = dayObj.stops[i];
+        break;
+      }
+    }
+    var opts = morningStop && morningStop.day4Options ? morningStop.day4Options : null;
+    var opt = opts ? (opts[choice] || opts.A || null) : null;
+    if (!opt) {
+      return dayObj;
+    }
+
+    var resolvedStops = dayObj.stops.map(function (st) {
+      if (!st) return st;
+      if (st.id === 'd4-morning-ab') {
+        var nextTransit = st.transitFromPrev
+          ? Object.assign({}, st.transitFromPrev, {
+              line: opt.transitLine || st.transitFromPrev.line,
+              duration: opt.duration || st.transitFromPrev.duration
+            })
+          : null;
+        return Object.assign({}, st, {
+          shortName: opt.shortName || st.shortName,
+          area: opt.area || st.area,
+          lng: typeof opt.lng === 'number' ? opt.lng : st.lng,
+          lat: typeof opt.lat === 'number' ? opt.lat : st.lat,
+          legTracks: Array.isArray(opt.legTracks) ? opt.legTracks.slice() : st.legTracks,
+          transitFromPrev: nextTransit,
+          summary: opt.summary || st.summary,
+          highlights: Array.isArray(opt.highlights) ? opt.highlights.slice() : st.highlights,
+          nearbyFoodIds: Array.isArray(opt.nearbyFoodIds) ? opt.nearbyFoodIds.slice() : st.nearbyFoodIds,
+          split: opt.split !== undefined ? opt.split : st.split
+        });
+      }
+      if (st.id === 'd4-hotel-pickup') {
+        var retTracks = Array.isArray(opt.returnTracks) ? opt.returnTracks.slice() : st.legTracks;
+        var retLine = choice === 'B'
+          ? '미도스지선 난바 → 혼마치 복귀'
+          : '미도스지선 우메다 → 혼마치 복귀';
+        var nextRetTransit = st.transitFromPrev
+          ? Object.assign({}, st.transitFromPrev, { line: retLine })
+          : null;
+        return Object.assign({}, st, {
+          legTracks: retTracks,
+          transitFromPrev: nextRetTransit
+        });
+      }
+      return st;
+    });
+
+    return Object.assign({}, dayObj, { stops: resolvedStops });
+  }
+
+  function clearActivePresetChips() {
+    state.activePresetId = null;
+    var chips = document.querySelectorAll('#mapPresetOverlay .preset-chip.is-active');
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].classList.remove('is-active');
+    }
+  }
+
+  function buildDay4SwitchHtml(dayObj) {
+    if (!dayObj || dayObj.id !== 'day4' || !Array.isArray(dayObj.stops)) return '';
+    var morningStop = null;
+    for (var i = 0; i < dayObj.stops.length; i++) {
+      if (dayObj.stops[i] && dayObj.stops[i].id === 'd4-morning-ab') {
+        morningStop = dayObj.stops[i];
+        break;
+      }
+    }
+    var opts = morningStop && morningStop.day4Options ? morningStop.day4Options : null;
+    var labelA = (opts && opts.A && opts.A.tabLabel) ? opts.A.tabLabel : 'A안 · 우메다 쇼핑·런치';
+    var labelB = (opts && opts.B && opts.B.tabLabel) ? opts.B.tabLabel : 'B안 · 난바·구로몬 시장';
+    var isA = state.day4Choice !== 'B';
+    return (
+      '<div class="day4-ab-switch" role="group" aria-label="4일차 오전 코스 선택">' +
+      '<button type="button" class="day4-ab-btn' + (isA ? ' is-active' : '') + '" data-day4-choice="A" aria-pressed="' + (isA ? 'true' : 'false') + '">' + escapeHtml(labelA) + '</button>' +
+      '<button type="button" class="day4-ab-btn' + (!isA ? ' is-active' : '') + '" data-day4-choice="B" aria-pressed="' + (!isA ? 'true' : 'false') + '">' + escapeHtml(labelB) + '</button>' +
+      '</div>'
+    );
+  }
+
+  function bindDay4SwitchEvents(container) {
+    if (!container) return;
+    var btns = container.querySelectorAll('[data-day4-choice]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () {
+        setDay4Choice(this.getAttribute('data-day4-choice'));
+      });
+    }
+  }
+
+  function setDay4Choice(choice) {
+    state.day4Choice = choice === 'B' ? 'B' : 'A';
+    var rawDay = getDayById('day4');
+    if (!rawDay) return;
+    var resolvedDay = getResolvedDayObj(rawDay);
+
+    if (state.activeDayId === 'day4') {
+      var stops = Array.isArray(resolvedDay.stops) ? resolvedDay.stops : [];
+      var activeStop = stops[state.activeStopIndex] || stops[1] || stops[0];
+
+      renderTurnBar(resolvedDay);
+      updateNavHud(resolvedDay, activeStop);
+      renderNavSheetContent(resolvedDay);
+
+      if (state.activeTab === 'nav' && mapEngine) {
+        clearActivePresetChips();
+        mapEngine.renderDay(resolvedDay, state.data.foods || [], state.layerState, { skipFit: true });
+        if (activeStop) {
+          callFocusStep(activeStop.id, { fitLeg: true, animateBeacon: true, openPopup: false });
+        }
+      }
+    }
   }
 
   function formatDayShortLabel(dayId) {
@@ -360,13 +483,14 @@
   }
 
   function setMapHeight(heightKey) {
-    state.mapHeight = heightKey;
+    var normalized = heightKey === 'tall' ? 'tall' : 'mid';
+    state.mapHeight = normalized;
     var shell = document.getElementById('appShell');
-    if (shell) shell.setAttribute('data-map-height', heightKey);
+    if (shell) shell.setAttribute('data-map-height', normalized);
 
     var btns = document.querySelectorAll('#mapHeightSwitcher [data-height]');
     for (var i = 0; i < btns.length; i++) {
-      btns[i].classList.toggle('is-active', btns[i].getAttribute('data-height') === heightKey);
+      btns[i].classList.toggle('is-active', btns[i].getAttribute('data-height') === normalized);
     }
     safeMapResize();
   }
@@ -412,12 +536,13 @@
       return;
     }
 
-    var dayObj = getDayById(state.activeDayId);
-    if (!dayObj) {
+    var rawDayObj = getDayById(state.activeDayId);
+    if (!rawDayObj) {
       selectDay('overview');
       return;
     }
 
+    var dayObj = getResolvedDayObj(rawDayObj);
     var stops = Array.isArray(dayObj.stops) ? dayObj.stops : [];
     var targetIdx = 0;
     if (initialStopId) {
@@ -438,7 +563,7 @@
     updateNavHud(dayObj, stops[targetIdx]);
 
     if (state.activeTab === 'nav') {
-      renderActiveDayOnMap(Boolean(initialStopId));
+      renderActiveDayOnMap(true);
     }
   }
 
@@ -451,13 +576,16 @@
 
   function renderActiveDayOnMap(shouldFocusStep) {
     if (!mapEngine || !state.data) return;
-    var dayObj = getDayById(state.activeDayId);
-    if (!dayObj) return;
-    mapEngine.renderDay(dayObj, state.data.foods || [], state.layerState);
+    var rawDayObj = getDayById(state.activeDayId);
+    if (!rawDayObj) return;
+    var dayObj = getResolvedDayObj(rawDayObj);
+    var skipFit = Boolean(shouldFocusStep);
+    mapEngine.renderDay(dayObj, state.data.foods || [], state.layerState, { skipFit: skipFit });
 
     var stops = Array.isArray(dayObj.stops) ? dayObj.stops : [];
     var stop = stops[state.activeStopIndex];
     if (shouldFocusStep && stop) {
+      clearActivePresetChips();
       callFocusStep(stop.id, { fitLeg: true, animateBeacon: true, openPopup: false });
     }
   }
@@ -599,13 +727,25 @@
         '</div></div>'
       : '';
 
+    var budget = meta.budget || {};
+    var budgetHtml =
+      '<div class="panel-card">' +
+      '<span class="panel-kicker">6-PERSON BUDGET · CASH &amp; CARD</span>' +
+      '<h3 class="panel-title">공동 현금 · 식비 · 현금전용 기준</h3>' +
+      '<ul class="stop-bullets">' +
+      '<li><strong>' + escapeHtml(budget.cashTotal || '공동 현금 200,000엔 + 카드 병행') + '</strong> — ' + escapeHtml(budget.split || '각 팀 100,000엔씩 분담') + '</li>' +
+      '<li><strong>실속 식비:</strong> ' + escapeHtml(budget.estFood || '6인 3박 4일 실속 식비 약 65,000–95,000엔 (1인 한 끼 600–2,000엔대 중심)') + '</li>' +
+      '<li><strong>현금전용 입장:</strong> 교토 청수사 6인 2,400엔 · 나라 도다이지 대불전 6인 4,000엔 (사슴 센베이 200엔)</li>' +
+      '</ul>' +
+      '</div>';
+
     scrollEl.innerHTML =
       '<div class="overview-intro">' +
       heroStripHtml +
       '<div class="panel-card">' +
       '<span class="panel-kicker">4-DAY ROUND-TRIP NAVIGATOR</span>' +
       '<h2 class="panel-title">일자별 왕복 내비 시작</h2>' +
-      '<p class="panel-sub">날짜를 누르면 상단/우측 지도가 해당 구역으로 이동하고, 이전·다음 버튼으로 구간별 길찾기를 볼 수 있습니다.</p>' +
+      '<p class="panel-sub">날짜를 누르면 지도가 해당 구역으로 이동하고, 이전·다음 버튼으로 구간별 길찾기를 볼 수 있습니다.</p>' +
       '</div>' +
       dayJumpHtml +
       rulesHtml +
@@ -614,7 +754,10 @@
       '<div class="mini-kpi"><span>구성</span><strong>성인 4 + 만 11·9세</strong></div>' +
       '<div class="mini-kpi"><span>숙소</span><strong>혼마치 뷰 호텔 3박</strong></div>' +
       '<div class="mini-kpi"><span>공항급행</span><strong>6인 편도 5,820엔</strong></div>' +
+      '<div class="mini-kpi"><span>공동 현금</span><strong>200,000엔 (각 팀 10만)</strong></div>' +
+      '<div class="mini-kpi"><span>실속 식비</span><strong>1인 600–2,000엔대</strong></div>' +
       '</div>' +
+      budgetHtml +
       flightsHtml +
       '</div>';
 
@@ -751,8 +894,9 @@
   }
 
   function goToStopIndex(nextIdx, opts) {
-    var dayObj = getDayById(state.activeDayId);
-    if (!dayObj || !Array.isArray(dayObj.stops)) return;
+    var rawDayObj = getDayById(state.activeDayId);
+    if (!rawDayObj || !Array.isArray(rawDayObj.stops)) return;
+    var dayObj = getResolvedDayObj(rawDayObj);
     var stops = dayObj.stops;
     var clamped = Math.max(0, Math.min(nextIdx, stops.length - 1));
 
@@ -765,6 +909,7 @@
     state.activeStopIndex = clamped;
     var stop = stops[clamped];
 
+    clearActivePresetChips();
     renderTurnBar(dayObj);
     updateNavHud(dayObj, stop);
     renderNavSheetContent(dayObj);
@@ -778,6 +923,7 @@
     var scrollEl = document.getElementById('navSheetScroll');
     if (!scrollEl || !dayObj) return;
 
+    dayObj = getResolvedDayObj(dayObj);
     var stops = Array.isArray(dayObj.stops) ? dayObj.stops : [];
     var activeStop = stops[state.activeStopIndex] || stops[0];
 
@@ -791,26 +937,25 @@
       return;
     }
 
-    // Transit leg card
+    // 1. Compact 1-2 line transit leg strip (Step >= 2)
     var legHtml = '';
     if (activeStop.transitFromPrev) {
       var tr = activeStop.transitFromPrev;
       var mode = (tr.mode || 'rail').toLowerCase();
       var modeLabel = mode === 'walk' ? '도보' : mode === 'shuttle' ? '셔틀' : '전철';
-      var fares = [];
-      if (tr.fareAdult) fares.push('성인 ' + escapeHtml(tr.fareAdult));
-      if (tr.fareChild) fares.push('어린이 ' + escapeHtml(tr.fareChild));
-      if (tr.total6p) fares.push('<strong>6인 ' + escapeHtml(tr.total6p) + '</strong>');
+      var fareParts = [];
+      if (tr.total6p) fareParts.push('6인 ' + tr.total6p);
+      else if (tr.fareAdult) fareParts.push('성인 ' + tr.fareAdult);
+      var fareMeta = [tr.duration, fareParts.join('')].filter(Boolean).join(' · ');
 
       legHtml =
-        '<div class="leg-card">' +
-        '<div class="leg-head">' +
+        '<div class="leg-strip">' +
+        '<div class="leg-strip-main">' +
         '<span class="mode-pill mode-' + escapeHtml(mode) + '">' + escapeHtml(modeLabel) + '</span>' +
-        (tr.line ? '<span class="leg-line">' + escapeHtml(tr.line) + '</span>' : '') +
-        (tr.duration ? '<span class="leg-duration">' + escapeHtml(tr.duration) + '</span>' : '') +
+        (tr.line ? '<span class="leg-strip-line">' + escapeHtml(tr.line) + '</span>' : '') +
+        (fareMeta ? '<span class="leg-strip-meta">' + escapeHtml(fareMeta) + '</span>' : '') +
         '</div>' +
-        (fares.length ? '<div class="leg-fares">' + fares.join(' · ') + '</div>' : '') +
-        (tr.tip ? '<p class="leg-tip">' + escapeHtml(tr.tip) + '</p>' : '') +
+        (tr.tip ? '<p class="leg-strip-tip">' + escapeHtml(tr.tip) + '</p>' : '') +
         '</div>';
     }
 
@@ -855,7 +1000,7 @@
         '</div></div>';
     }
 
-    // Payment
+    // Payment strip
     var pay = normalizePayment(activeStop.payment);
     var payHtml = pay && (pay.label || pay.detail)
       ? '<div class="pay-strip kind-' + escapeHtml(pay.kind) + '">' +
@@ -865,16 +1010,42 @@
         '</div>'
       : '';
 
+    // Day 4 A/B switcher (rendered prominently on Step 2 and Step 3)
+    var day4SwitchHtml =
+      dayObj.id === 'day4' && (activeStop.id === 'd4-morning-ab' || activeStop.id === 'd4-hotel-pickup')
+        ? buildDay4SwitchHtml(dayObj)
+        : '';
+
+    // Day badges on Step 1
+    var badges = state.activeStopIndex === 0 && Array.isArray(dayObj.badges) ? dayObj.badges.filter(Boolean) : [];
+    var badgesHtml = badges.length
+      ? '<div class="day-badges-row">' +
+        badges.map(function (b) { return '<span class="day-badge-chip">' + escapeHtml(b) + '</span>'; }).join('') +
+        '</div>'
+      : '';
+
     // Tips
     var tips = Array.isArray(activeStop.tips) ? activeStop.tips.filter(Boolean) : [];
     var tipsHtml = tips.length
       ? '<ul class="stop-bullets">' + tips.map(function (t) { return '<li>' + escapeHtml(t) + '</li>'; }).join('') + '</ul>'
       : '';
 
-    // Day alerts (shown on first stop or whenever relevant)
-    var alerts = (state.activeStopIndex === 0 && Array.isArray(dayObj.alerts)) ? dayObj.alerts.filter(Boolean) : [];
-    var alertHtml = alerts.length
-      ? '<div class="alert-box"><strong>현장 주의 · 공사 안내</strong><ul>' + alerts.map(renderTextOrObjLi).join('') + '</ul></div>'
+    // Local stop alerts + Day 1st-stop alerts (placed below core content so first fold shows title, pay, and photo)
+    var combinedAlerts = [];
+    if (Array.isArray(activeStop.localAlerts)) {
+      for (var la = 0; la < activeStop.localAlerts.length; la++) {
+        if (activeStop.localAlerts[la]) combinedAlerts.push(activeStop.localAlerts[la]);
+      }
+    }
+    if (state.activeStopIndex === 0 && Array.isArray(dayObj.alerts)) {
+      for (var da = 0; da < dayObj.alerts.length; da++) {
+        if (dayObj.alerts[da] && combinedAlerts.indexOf(dayObj.alerts[da]) === -1) {
+          combinedAlerts.push(dayObj.alerts[da]);
+        }
+      }
+    }
+    var alertHtml = combinedAlerts.length
+      ? '<div class="alert-box"><strong>현장 주의 · 공사 안내</strong><ul>' + combinedAlerts.map(renderTextOrObjLi).join('') + '</ul></div>'
       : '';
 
     // Nearby foods with real-photo thumbnails
@@ -914,7 +1085,6 @@
 
     scrollEl.innerHTML =
       '<div class="stop-detail-wrap">' +
-      alertHtml +
       legHtml +
       '<article class="active-stop-card">' +
       '<div class="stop-card-head">' +
@@ -927,17 +1097,22 @@
       '<h3 class="stop-card-title">' + escapeHtml(activeStop.name || activeStop.shortName || '') + '</h3>' +
       '</div>' +
       '</div>' +
+      day4SwitchHtml +
+      payHtml +
+      badgesHtml +
       photosHtml +
       (activeStop.summary ? '<p class="stop-prose">' + escapeHtml(activeStop.summary) + '</p>' : '') +
       hlHtml +
       splitHtml +
-      payHtml +
       tipsHtml +
       nearbyHtml +
       '</article>' +
+      alertHtml +
       '</div>';
 
     scrollEl.scrollTop = 0;
+
+    bindDay4SwitchEvents(scrollEl);
 
     // Bind photo lightbox
     var slides = scrollEl.querySelectorAll('[data-slide-idx]');
@@ -962,12 +1137,24 @@
   }
 
   function renderDayTimelineView(scrollEl, dayObj, stops) {
+    dayObj = getResolvedDayObj(dayObj);
+    stops = Array.isArray(dayObj.stops) ? dayObj.stops : stops;
+    var badges = Array.isArray(dayObj.badges) ? dayObj.badges.filter(Boolean) : [];
+    var badgesHtml = badges.length
+      ? '<div class="day-badges-row">' +
+        badges.map(function (b) { return '<span class="day-badge-chip">' + escapeHtml(b) + '</span>'; }).join('') +
+        '</div>'
+      : '';
+    var day4SwitchHtml = dayObj.id === 'day4' ? '<div style="margin-top:10px">' + buildDay4SwitchHtml(dayObj) + '</div>' : '';
+
     var html =
       '<div class="timeline-list">' +
       '<div class="panel-card">' +
       '<span class="panel-kicker">' + escapeHtml((dayObj.dayNum ? dayObj.dayNum + '일차' : '') + (dayObj.date ? ' · ' + dayObj.date : '')) + '</span>' +
       '<h3 class="panel-title">' + escapeHtml(dayObj.title || dayObj.shortTitle || '') + '</h3>' +
       '<p class="panel-sub">' + escapeHtml(dayObj.summary || '') + '</p>' +
+      badgesHtml +
+      day4SwitchHtml +
       '</div>' +
       stops
         .map(function (st, idx) {
@@ -994,6 +1181,8 @@
       '</div>';
 
     scrollEl.innerHTML = html;
+
+    bindDay4SwitchEvents(scrollEl);
 
     var items = scrollEl.querySelectorAll('[data-tl-idx]');
     for (var i = 0; i < items.length; i++) {
@@ -1076,7 +1265,7 @@
     var daysStr = Array.isArray(food.dayIds) ? food.dayIds.map(formatDayShortLabel).join('·') : '';
 
     return (
-      '<article class="food-card' + (isSelected ? ' is-selected' : '') + '" data-food-card="' + escapeHtml(food.id) + '">' +
+      '<article class="food-card' + (isCompactMobile ? ' is-compact' : '') + (isSelected ? ' is-selected' : '') + '" data-food-card="' + escapeHtml(food.id) + '">' +
       (food.img
         ? '<div class="food-media" data-food-photo="' + escapeHtml(food.id) + '">' +
           '<img src="' + escapeHtml(food.img) + '" alt="' + escapeHtml(food.name) + '" loading="lazy" />' +
@@ -1088,18 +1277,22 @@
       '<div class="food-body">' +
       '<div class="food-head-row">' +
       '<span class="fcat-pill' + (isSnack ? ' is-snack' : '') + '">' + escapeHtml(food.category || (isSnack ? '간식·디저트' : '식당')) + '</span>' +
-      '<span class="food-ja">' + escapeHtml([!food.img ? [food.city, food.area].filter(Boolean).join(' · ') : '', daysStr].filter(Boolean).join(' · ')) + (cashOnly && !food.img ? ' · 현금전용' : '') + '</span>' +
+      '<span class="food-ja">' + escapeHtml([(!food.img || isCompactMobile) ? [food.city, food.area].filter(Boolean).join(' · ') : '', daysStr].filter(Boolean).join(' · ')) + (cashOnly && !food.img ? ' · 현금전용' : '') + '</span>' +
       '</div>' +
       '<div>' +
       '<h4 class="food-title">' + escapeHtml(food.name || '') + '</h4>' +
-      (food.nameJa ? '<span class="food-ja">' + escapeHtml(food.nameJa) + '</span>' : '') +
+      (!isCompactMobile && food.nameJa ? '<span class="food-ja">' + escapeHtml(food.nameJa) + '</span>' : '') +
       '</div>' +
       (food.price ? '<div class="food-price">' + escapeHtml(food.price) + '</div>' : '') +
-      (menus.length ? '<p class="food-menus">' + escapeHtml(menus.join(' · ')) + '</p>' : '') +
-      '<div class="food-meta">' +
-      escapeHtml([food.hours, food.closedDays ? '휴무 ' + food.closedDays : '', food.payment, food.seating6p ? '6인: ' + food.seating6p : ''].filter(Boolean).join(' / ')) +
-      '</div>' +
-      (food.reviewTip ? '<div class="food-tip">' + escapeHtml(food.reviewTip) + '</div>' : '') +
+      (!isCompactMobile && menus.length ? '<p class="food-menus">' + escapeHtml(menus.join(' · ')) + '</p>' : '') +
+      (!isCompactMobile
+        ? '<div class="food-meta">' +
+          escapeHtml([food.hours, food.closedDays ? '휴무 ' + food.closedDays : '', food.payment, food.seating6p ? '6인: ' + food.seating6p : ''].filter(Boolean).join(' / ')) +
+          '</div>'
+        : '<div class="food-meta">' +
+          escapeHtml([food.hours, food.payment].filter(Boolean).join(' / ')) +
+          '</div>') +
+      (!isCompactMobile && food.reviewTip ? '<div class="food-tip">' + escapeHtml(food.reviewTip) + '</div>' : '') +
       '<div class="food-actions">' +
       (!isCompactMobile
         ? '<button type="button" class="btn-map-focus" data-food-locate="' + escapeHtml(food.id) + '">지도 위치</button>'
@@ -1237,6 +1430,22 @@
     );
   }
 
+  function bindGuideJumpLinks(root) {
+    if (!root) return;
+    var links = root.querySelectorAll('.guide-jump-chip[href^="#"]');
+    for (var i = 0; i < links.length; i++) {
+      links[i].addEventListener('click', function (evt) {
+        var href = this.getAttribute('href');
+        if (!href || href.length < 2) return;
+        var target = root.querySelector(href);
+        if (target && typeof target.scrollIntoView === 'function') {
+          evt.preventDefault();
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    }
+  }
+
   function renderTransportTab() {
     var root = document.getElementById('transportContent');
     if (!root || !state.data) return;
@@ -1247,7 +1456,7 @@
       : FALLBACK_ICOCA_COMPARISON;
 
     var compHtml =
-      '<section class="guide-section">' +
+      '<section class="guide-section" id="sec-icoca-comp">' +
       '<span class="panel-kicker">ADULT &amp; CHILD ICOCA GUIDE</span>' +
       '<h3 class="guide-section-title">어른 ICOCA · 어린이 ICOCA 3갈래 발급 비교</h3>' +
       '<div class="guide-3col">' +
@@ -1279,7 +1488,7 @@
     var budgetsHtml = '';
     if (budgets.length > 0 || refund) {
       budgetsHtml =
-        '<section class="guide-section">' +
+        '<section class="guide-section" id="sec-icoca-budget">' +
         '<span class="panel-kicker">4-DAY TRANSPORT BUDGET &amp; RECHARGE</span>' +
         '<h3 class="guide-section-title">4일 개인별 실교통비 합산 및 권장 충전액</h3>' +
         (budgets.length
@@ -1295,12 +1504,15 @@
                   bd.day3 ? '3일: ' + bd.day3 : '',
                   bd.day4 ? '4일: ' + bd.day4 : ''
                 ].filter(Boolean).join('<br />');
+                var exactStr = b.exact4DayTotalJpy ? formatNumber(b.exact4DayTotalJpy) + '엔' : (b.total || '');
+                var recStr = b.recommendedChargeJpy ? formatNumber(b.recommendedChargeJpy) + '엔' : (b.recommended || '');
+                var recSub = b.recommendedDetail || '';
                 return (
                   '<tr>' +
-                  '<td><strong>' + escapeHtml(b.group || '') + '</strong>' + (b.chargeGuide ? '<p style="margin:6px 0 0;font-size:13px;color:var(--ink-secondary)">' + escapeHtml(b.chargeGuide) + '</p>' : '') + '</td>' +
-                  '<td style="font-size:13px;line-height:1.55">' + bdText + '</td>' +
-                  '<td><strong>' + escapeHtml(b.exact4DayTotalJpy ? formatNumber(b.exact4DayTotalJpy) + '엔' : (b.total || '')) + '</strong></td>' +
-                  '<td><strong style="color:var(--day1)">' + escapeHtml(b.recommendedChargeJpy ? formatNumber(b.recommendedChargeJpy) + '엔' : (b.recommended || '')) + '</strong></td>' +
+                  '<td data-label="구분"><span class="td-val"><strong>' + escapeHtml(b.group || '') + '</strong></span>' + (b.chargeGuide ? '<p style="margin:6px 0 0;font-size:13px;color:var(--ink-secondary)">' + escapeHtml(b.chargeGuide) + '</p>' : '') + '</td>' +
+                  '<td data-label="일차별 실제 운임 내역" style="font-size:13px;line-height:1.55"><span class="td-val">' + bdText + '</span></td>' +
+                  '<td data-label="4일 실교통비"><span class="td-val"><strong>' + escapeHtml(exactStr) + '</strong></span></td>' +
+                  '<td data-label="권장 충전액"><span class="td-val"><strong style="color:var(--day1)">' + escapeHtml(recStr) + '</strong>' + (recSub ? '<br /><span style="font-size:12.5px;color:var(--ink-secondary)">' + escapeHtml(recSub) + '</span>' : '') + '</span></td>' +
                   '</tr>'
                 );
               })
@@ -1325,7 +1537,7 @@
     var icocaTips = Array.isArray(g.icocaTips) ? g.icocaTips : [];
     var childSavings = Array.isArray(g.childSavings) ? g.childSavings : [];
     var airportHtml =
-      '<section class="guide-section">' +
+      '<section class="guide-section" id="sec-icoca-airport">' +
       '<span class="panel-kicker">KIX AIRPORT STEP-BY-STEP</span>' +
       '<h3 class="guide-section-title">공항역 2층 발급 4단계 및 어린이 반값 절감</h3>' +
       '<div class="guide-2col">' +
@@ -1342,15 +1554,38 @@
         : '') +
       '</div></div></section>';
 
-    // Day 1 Amazing Pass Matrix
+    // Day 1 Amazing Pass Summary + Matrix
     var day1Matrix = Array.isArray(g.day1PassMatrix) ? g.day1PassMatrix : [];
     var amazingPass = g.amazingPass || null;
+    var passSummaryHtml = '';
+    if (amazingPass) {
+      var passItems = Array.isArray(amazingPass.items) ? amazingPass.items : [];
+      passSummaryHtml =
+        '<div class="pass-summary-card">' +
+        '<div class="pass-summary-head">' +
+        '<h4 class="pass-summary-title">삼촌·숙모 2인 전용 오사카 주유패스 1일권 (3,500엔 × 2 = 7,000엔)</h4>' +
+        '<span class="pass-savings-pill">' + escapeHtml(amazingPass.savings || '+9,820엔 순절감') + '</span>' +
+        '</div>' +
+        '<div class="pass-kpi-grid">' +
+        '<div class="pass-kpi-box"><span>2인 패스 구매비</span><strong>' + escapeHtml(amazingPass.cost || '7,000엔') + '</strong></div>' +
+        '<div class="pass-kpi-box"><span>정상가 합계</span><strong>' + escapeHtml(amazingPass.regular || '16,820엔') + '</strong></div>' +
+        '<div class="pass-kpi-box is-highlight"><span>순절감</span><strong>' + escapeHtml(amazingPass.savings || '+9,820엔') + '</strong></div>' +
+        '</div>' +
+        (passItems.length
+          ? '<ul class="pass-items-grid">' +
+            passItems.map(function (it) { return '<li>' + escapeHtml(it) + '</li>'; }).join('') +
+            '</ul>'
+          : '') +
+        '</div>';
+    }
+
     var passHtml = '';
     if (day1Matrix.length > 0 || amazingPass) {
       passHtml =
-        '<section class="guide-section">' +
+        '<section class="guide-section" id="sec-amazing-pass">' +
         '<span class="panel-kicker">DAY 1 OSAKA AMAZING PASS MATRIX</span>' +
-        '<h3 class="guide-section-title">1일차 구간별 결제 비교 (주유패스 2인 vs 어린이 2인 vs 성인 2인)</h3>' +
+        '<h3 class="guide-section-title">1일차 주유패스 요약 및 구간별 결제 비교</h3>' +
+        passSummaryHtml +
         (day1Matrix.length
           ? '<div class="table-wrap"><table class="gtable">' +
             '<thead><tr><th>1일차 구간 · 시설</th><th>삼촌·숙모 2인 (주유패스 QR)</th><th>만 11·9세 어린이 2인</th><th>나머지 성인 2인</th></tr></thead>' +
@@ -1359,10 +1594,10 @@
               .map(function (row) {
                 return (
                   '<tr>' +
-                  '<td><strong>' + escapeHtml(row.stop || '') + '</strong></td>' +
-                  '<td>' + escapeHtml(row.passCouple2p || '') + '</td>' +
-                  '<td>' + escapeHtml(row.children2p || '') + '</td>' +
-                  '<td>' + escapeHtml(row.otherAdults2p || '') + '</td>' +
+                  '<td data-label="1일차 구간 · 시설"><span class="td-val"><strong>' + escapeHtml(row.stop || '') + '</strong></span></td>' +
+                  '<td data-label="삼촌·숙모 2인 (주유패스 QR)"><span class="td-val">' + escapeHtml(row.passCouple2p || '') + '</span></td>' +
+                  '<td data-label="만 11·9세 어린이 2인"><span class="td-val">' + escapeHtml(row.children2p || '') + '</span></td>' +
+                  '<td data-label="나머지 성인 2인"><span class="td-val">' + escapeHtml(row.otherAdults2p || '') + '</span></td>' +
                   '</tr>'
                 );
               })
@@ -1378,7 +1613,7 @@
     // Payment Matrix
     var matrix = Array.isArray(g.paymentMatrix) ? g.paymentMatrix : [];
     var matrixHtml = matrix.length
-      ? '<section class="guide-section">' +
+      ? '<section class="guide-section" id="sec-payment-matrix">' +
         '<span class="panel-kicker">PAYMENT · QR · CASH-ONLY</span>' +
         '<h3 class="guide-section-title">관광지 · 교통 결제 수단 총람</h3>' +
         '<div class="table-wrap"><table class="gtable">' +
@@ -1389,10 +1624,10 @@
             var k = (row.kind || (isCashOnlyPayment(row.method) ? 'cash' : 'card')).toLowerCase();
             return (
               '<tr>' +
-              '<td><strong>' + escapeHtml(row.place || '') + '</strong></td>' +
-              '<td><span class="pay-pill kind-' + escapeHtml(k) + '">' + escapeHtml(getPaymentKindTitle(k)) + '</span></td>' +
-              '<td>' + escapeHtml(row.method || '') + '</td>' +
-              '<td>' + escapeHtml(row.note || '') + '</td>' +
+              '<td data-label="장소 · 항목"><span class="td-val"><strong>' + escapeHtml(row.place || '') + '</strong></span></td>' +
+              '<td data-label="구분"><span class="td-val"><span class="pay-pill kind-' + escapeHtml(k) + '">' + escapeHtml(getPaymentKindTitle(k)) + '</span></span></td>' +
+              '<td data-label="결제 수단"><span class="td-val">' + escapeHtml(row.method || '') + '</span></td>' +
+              '<td data-label="실전 주의사항"><span class="td-val">' + escapeHtml(row.note || '') + '</span></td>' +
               '</tr>'
             );
           })
@@ -1405,12 +1640,21 @@
       '<span class="panel-kicker">TRANSPORT &amp; ICOCA HUB</span>' +
       '<h2>교통 · 어른/어린이 ICOCA · 주유패스 총정리</h2>' +
       '<p>성인 아이폰·안드로이드와 만 11·9세 어린이 2명의 교통카드 발급, 4일 실교통비 권장 충전액, 1일차 주유패스 사용처를 한눈에 정리했습니다.</p>' +
+      '<nav class="guide-jump-bar" aria-label="교통 섹션 빠른 이동">' +
+      '<a class="guide-jump-chip" href="#sec-icoca-comp">ICOCA 3갈래 비교</a>' +
+      '<a class="guide-jump-chip" href="#sec-icoca-budget">4일 교통비·충전</a>' +
+      '<a class="guide-jump-chip" href="#sec-icoca-airport">공항 발급 4단계</a>' +
+      '<a class="guide-jump-chip" href="#sec-amazing-pass">1일차 주유패스</a>' +
+      '<a class="guide-jump-chip" href="#sec-payment-matrix">결제 수단 총람</a>' +
+      '</nav>' +
       '</div>' +
       compHtml +
       budgetsHtml +
       airportHtml +
       passHtml +
       matrixHtml;
+
+    bindGuideJumpLinks(root);
   }
 
   /* ========================================================================
@@ -1422,6 +1666,7 @@
     if (!root || !state.data) return;
 
     var meta = state.data.meta || {};
+    var budget = meta.budget || {};
     var g = state.data.guides || {};
     var hotel = meta.hotel || {};
     var flights = Array.isArray(meta.flights) ? meta.flights : [];
@@ -1432,9 +1677,22 @@
     var alerts = Array.isArray(g.constructionAlerts) ? g.constructionAlerts : [];
     var em = g.emergency || {};
 
+    // 0. Budget & Cash-only overview
+    var budgetSummaryHtml =
+      '<section class="guide-section" id="sec-prep-budget">' +
+      '<span class="panel-kicker">BUDGET · CASH-ONLY · DINING</span>' +
+      '<h3 class="guide-section-title">공동 현금 · 실속 식비 · 현금전용 입장 요약</h3>' +
+      '<div class="guide-3col">' +
+      '<div class="compare-card is-blue"><span class="compare-tag">공동 현금 + 카드</span><h4>' + escapeHtml(budget.cashTotal || '공동 현금 200,000엔 + 카드 병행') + '</h4><p>' + escapeHtml(budget.split || '각 팀 100,000엔씩 분담') + '</p></div>' +
+      '<div class="compare-card is-teal"><span class="compare-tag">실속 식비 기준</span><h4>1인 600–2,000엔대</h4><p>' + escapeHtml(budget.estFood || '6인 3박 4일 실속 식비 약 65,000–95,000엔 (1인 한 끼 600–2,000엔대 중심)') + '</p></div>' +
+      '<div class="compare-card is-rose"><span class="compare-tag">현금전용 필수</span><h4>청수사 2,400엔 · 도다이지 4,000엔</h4><p>청수사(6인 2,400엔) · 도다이지 대불전(6인 4,000엔) · 사슴 센베이(200엔)는 카드·QR 불가입니다.</p></div>' +
+      '</div>' +
+      (budget.cardNote ? '<p class="panel-sub" style="margin-top:10px">' + escapeHtml(budget.cardNote) + '</p>' : '') +
+      '</section>';
+
     // 1. Flights & Day 4 return timeline
     var flightsHtml =
-      '<section class="guide-section">' +
+      '<section class="guide-section" id="sec-prep-flights">' +
       '<span class="panel-kicker">FLIGHTS &amp; RETURN TIMELINE</span>' +
       '<h3 class="guide-section-title">인천 · 부산 항공 합류 및 1/18 귀국 역산 타임라인</h3>' +
       '<div class="guide-2col">' +
@@ -1465,7 +1723,7 @@
     // 2. Hotel & Osaka Accommodation Tax
     var hotelPhoneHref = formatTelHref(hotel.phone);
     var hotelHtml =
-      '<section class="guide-section">' +
+      '<section class="guide-section" id="sec-prep-hotel">' +
       '<span class="panel-kicker">3-NIGHT BASECAMP</span>' +
       '<h3 class="guide-section-title">' + escapeHtml(hotel.name || '오사카 뷰 호텔 혼마치') + '</h3>' +
       '<p class="panel-sub" style="margin-bottom:14px">' +
@@ -1486,7 +1744,9 @@
       (taxRows.length
         ? '<h4 style="margin:18px 0 8px;font-size:15.5px">2025.09 개정 오사카부 숙박세 구간표 (1인 1박 세전)</h4>' +
           '<div class="table-wrap"><table class="gtable"><thead><tr><th>숙박 요금 구간</th><th>숙박세</th></tr></thead><tbody>' +
-          taxRows.map(function (r) { return '<tr><td>' + escapeHtml(r.bracket || r.range || '') + '</td><td><strong>' + escapeHtml(r.tax || r.rate || '') + '</strong></td></tr>'; }).join('') +
+          taxRows.map(function (r) {
+            return '<tr><td data-label="숙박 요금 구간"><span class="td-val">' + escapeHtml(r.bracket || r.range || '') + '</span></td><td data-label="숙박세"><span class="td-val"><strong>' + escapeHtml(r.tax || r.rate || '') + '</strong></span></td></tr>';
+          }).join('') +
           '</tbody></table></div>'
         : '') +
       '</section>';
@@ -1495,7 +1755,7 @@
     var cashHtml = '';
     if (cashPlan && Array.isArray(cashPlan.allocations)) {
       cashHtml =
-        '<section class="guide-section">' +
+        '<section class="guide-section" id="sec-prep-cash">' +
         '<span class="panel-kicker">CASH &amp; CARD PLAN</span>' +
         '<h3 class="guide-section-title">공동 현금 ' + formatNumber(cashPlan.totalCashJpy || 200000) + '엔 배분표 (팀당 ' + formatNumber(cashPlan.perTeamCashJpy || 100000) + '엔)</h3>' +
         '<div class="table-wrap"><table class="gtable">' +
@@ -1503,7 +1763,7 @@
         '<tbody>' +
         cashPlan.allocations
           .map(function (a) {
-            return '<tr><td><strong>' + escapeHtml(a.category || '') + '</strong></td><td><strong>' + formatNumber(a.amountJpy || 0) + '엔</strong></td><td>' + escapeHtml(a.detail || '') + '</td></tr>';
+            return '<tr><td data-label="배분 항목"><span class="td-val"><strong>' + escapeHtml(a.category || '') + '</strong></span></td><td data-label="예산"><span class="td-val"><strong>' + formatNumber(a.amountJpy || 0) + '엔</strong></span></td><td data-label="상세 사용처"><span class="td-val">' + escapeHtml(a.detail || '') + '</span></td></tr>';
           })
           .join('') +
         '</tbody></table></div>' +
@@ -1517,7 +1777,7 @@
 
     // 4. Tax-Free 2026.11 & Quarantine & Construction Alerts
     var taxQuarHtml =
-      '<section class="guide-section">' +
+      '<section class="guide-section" id="sec-prep-taxfree">' +
       '<span class="panel-kicker">TAX-FREE &amp; QUARANTINE</span>' +
       '<h3 class="guide-section-title">2026.11 사후면세 4단계 및 한국 입국 검역 금지</h3>' +
       '<div class="guide-2col">' +
@@ -1536,7 +1796,7 @@
     var phone24 = em.emergency24 || '+81-90-3050-0746';
     var phoneCall = em.callCenter || '+82-2-3210-0404';
     var emergencyHtml =
-      '<section class="guide-section">' +
+      '<section class="guide-section" id="sec-prep-emergency">' +
       '<span class="panel-kicker">EMERGENCY · ONE-TAP CALL</span>' +
       '<h3 class="guide-section-title">' + escapeHtml(em.consulate || '주오사카 대한민국 총영사관 비상연락처') + '</h3>' +
       (em.address ? '<p class="panel-sub" style="margin-bottom:14px">' + escapeHtml(em.address) + (em.hours ? ' · ' + escapeHtml(em.hours) : '') + '</p>' : '') +
@@ -1551,13 +1811,24 @@
       '<div class="guide-hero">' +
       '<span class="panel-kicker">STAY · BUDGET · SAFETY</span>' +
       '<h2>숙소 · 항공 합류 · 현금 배분 · 사후면세 준비</h2>' +
-      '<p>혼마치 호텔 실전 이용법, 공동 현금 20만 엔 배분표, 2026.11 사후면세 절차와 비상연락처를 모았습니다.</p>' +
+      '<p>공동 현금 20만 엔 배분표, 혼마치 호텔 실전 이용법, 2026.11 사후면세 절차와 비상연락처를 모았습니다.</p>' +
+      '<nav class="guide-jump-bar" aria-label="준비 섹션 빠른 이동">' +
+      '<a class="guide-jump-chip" href="#sec-prep-budget">공동 현금·식비</a>' +
+      '<a class="guide-jump-chip" href="#sec-prep-flights">항공·귀국 역산</a>' +
+      '<a class="guide-jump-chip" href="#sec-prep-hotel">혼마치 호텔</a>' +
+      '<a class="guide-jump-chip" href="#sec-prep-cash">현금 20만엔 배분</a>' +
+      '<a class="guide-jump-chip" href="#sec-prep-taxfree">사후면세·검역</a>' +
+      '<a class="guide-jump-chip" href="#sec-prep-emergency">비상연락처</a>' +
+      '</nav>' +
       '</div>' +
+      budgetSummaryHtml +
       flightsHtml +
       hotelHtml +
       cashHtml +
       taxQuarHtml +
       emergencyHtml;
+
+    bindGuideJumpLinks(root);
   }
 
   /* ========================================================================
@@ -1683,8 +1954,8 @@
       vmBtns[v].addEventListener('click', function () {
         state.viewMode = this.getAttribute('data-view-mode') || 'detail';
         syncViewModeButtons();
-        var dayObj = getDayById(state.activeDayId);
-        if (dayObj) renderNavSheetContent(dayObj);
+        var rawDayObj = getDayById(state.activeDayId);
+        if (rawDayObj) renderNavSheetContent(getResolvedDayObj(rawDayObj));
       });
     }
 
@@ -1826,7 +2097,8 @@
           selectDay(dayId, stopId);
           return;
         }
-        var dayObj = getDayById(state.activeDayId);
+        var rawDayObj = getDayById(state.activeDayId);
+        var dayObj = getResolvedDayObj(rawDayObj);
         if (!dayObj || !Array.isArray(dayObj.stops)) return;
         for (var i = 0; i < dayObj.stops.length; i++) {
           if (dayObj.stops[i].id === stopId) {
@@ -1846,7 +2118,8 @@
         }
       },
       onTourStep: function (stopOrId, idx) {
-        var dayObj = getDayById(state.activeDayId);
+        var rawDayObj = getDayById(state.activeDayId);
+        var dayObj = getResolvedDayObj(rawDayObj);
         if (!dayObj || !Array.isArray(dayObj.stops)) return;
         var targetIdx = typeof idx === 'number' ? idx : state.activeStopIndex;
         if (typeof stopOrId === 'string') {

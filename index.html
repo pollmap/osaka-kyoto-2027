@@ -30,7 +30,7 @@
       </nav>
     </header>
 
-    <!-- 모바일 상단 슬림 컨텍스트 바 (44px) -->
+    <!-- 모바일 상단 슬림 컨텍스트 바 (50px) -->
     <div class="mobile-top-bar" id="mobileTopBar">
       <!-- 내비 탭: 일차 스위처 -->
       <div class="mobile-day-strip" id="mobileDayStrip" role="tablist" aria-label="일자 선택">
@@ -60,21 +60,24 @@
     <main class="app-workspace" id="appWorkspace">
       <!-- 탭 1(내비) & 탭 2(맛집·간식): 단일 상시 라이브 지도 + 독립 스크롤 패널 -->
       <div class="map-app-layout" id="mapAppLayout">
-        <!-- 라이브 지도 영역 (PC 우측 전체 / 모바일 상단 고정 42dvh) -->
+        <!-- 라이브 지도 영역 (PC 우측 전체 / 모바일 상단 고정 40dvh) -->
         <section class="map-stage" id="mapStage" aria-label="실시간 내비게이션 지도">
           <div id="liveMap" class="map-canvas"></div>
 
-          <!-- 지도 위 플로팅 다크 내비게이션 HUD -->
-          <div class="nav-hud" id="navHud" hidden aria-live="polite">
-            <span class="nav-hud-dot" id="navHudDot" aria-hidden="true"></span>
-            <div class="nav-hud-body">
-              <strong class="nav-hud-title" id="navHudTitle">1/7 간사이공항</strong>
-              <span class="nav-hud-sub" id="navHudSub">공항 도착 · 어린이 ICOCA 발급</span>
+          <!-- 지도 상단 HUD + 구역 프리셋 스택 (모바일 세로 흐름 / PC display: contents) -->
+          <div id="mapTopStack" class="map-top-stack">
+            <!-- 지도 위 플로팅 다크 내비게이션 HUD -->
+            <div class="nav-hud" id="navHud" hidden aria-live="polite">
+              <span class="nav-hud-dot" id="navHudDot" aria-hidden="true"></span>
+              <div class="nav-hud-body">
+                <strong class="nav-hud-title" id="navHudTitle">1/7 간사이공항</strong>
+                <span class="nav-hud-sub" id="navHudSub">공항 도착 · 어린이 ICOCA 발급</span>
+              </div>
             </div>
-          </div>
 
-          <!-- 지도 우상단 스마트 구역 프리셋 칩 -->
-          <div class="map-preset-overlay" id="mapPresetOverlay" hidden role="group" aria-label="지도 구역 프리셋"></div>
+            <!-- 지도 우상단 스마트 구역 프리셋 칩 -->
+            <div class="map-preset-overlay" id="mapPresetOverlay" hidden role="group" aria-label="지도 구역 프리셋"></div>
+          </div>
 
           <!-- 지도 하단 플로팅 도구 모음 -->
           <div class="map-controls-overlay" id="mapControlsOverlay">
@@ -85,11 +88,10 @@
               <button type="button" class="map-pill-btn" id="mapFitBtn">전체</button>
             </div>
 
-            <!-- 모바일 전용 지도 높이 조절 (62% / 42% / 24%) -->
+            <!-- 모바일 전용 지도 높이 조절 (58% / 40%) -->
             <div class="map-height-switcher" id="mapHeightSwitcher" role="group" aria-label="지도 높이 조절">
-              <button type="button" class="height-btn" data-height="tall" aria-label="지도 크게 62%">62%</button>
-              <button type="button" class="height-btn is-active" data-height="mid" aria-label="반반 42%">42%</button>
-              <button type="button" class="height-btn" data-height="compact" aria-label="일정 크게 24%">24%</button>
+              <button type="button" class="height-btn" data-height="tall" aria-label="지도 크게 58%">58%</button>
+              <button type="button" class="height-btn is-active" data-height="mid" aria-label="기본 40%">40%</button>
             </div>
           </div>
         </section>
